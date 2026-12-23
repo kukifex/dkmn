@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<!--
+    DKMN, Lochkarte
+    Idee: Ein Stapel 80-spaltiger Lochkarten auf dem Leuchttisch. Jede Karte trägt andere Daten; nur wo alle dasselbe
+    Loch haben, fällt Licht hindurch, und das ist DKMN. Der Zeiger schiebt den Stapel auseinander, dann stößt er sich
+    wieder bündig.
+    Technik: Kartenmaß 187,325 x 82,55 mm, Lochraster 2,210 x 6,350 mm, Loch 1,40 x 3,18 mm, Eckenschnitt links oben.
+    Spalten 1 bis 72 spaltenbinär gelocht (12 Bit je Spalte, 24 Wörter zu 36 Bit; freie Stellen tragen Text dieser
+    Seite), Spalten 73 bis 80 im Hollerith-Code die Prüfsumme der Karte. Starre Körper mit Reibung auf dem Prozessor;
+    WebGL2 verfolgt je Bildpunkt den Weg durch alle Karten: Deckung, Schlagschatten, durchscheinendes Papier.
+    Schalter: ?ruhe (bündig), ?moment=1 (verschoben), 2 (Fächer), 3 (kurz vor dem Anschlag)
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#8d8273">
+<title>DKMN</title>
+<style>
+    html, body { margin: 0; height: 100%; background: #8d8273; overflow: hidden; overscroll-behavior: none; }
+    #tisch { position: fixed; left: 0; top: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; cursor: grab; -webkit-user-select: none; user-select: none; }
+    #tisch:active { cursor: grabbing; }
+    #tisch:focus-visible { box-shadow: inset 0 0 0 2px #4a5a6e; }
+    h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+    p { position: fixed; margin: 0; left: max(24px, env(safe-area-inset-left)); right: max(24px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); display: flex; justify-content: space-between; pointer-events: none; font: 11px/1.4 'Segoe UI', -apple-system, 'Helvetica Neue', Arial, sans-serif; letter-spacing: .02em; color: #e9e2d6; }
+    p a { color: inherit; text-decoration: none; pointer-events: auto; }
+    p a:hover, p a:focus-visible { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+    #still { display: none; position: fixed; inset: 0; margin: auto; width: 74vw; height: auto; }
+    .ohne #still { display: block; } .ohne #tisch { display: none; }
+</style>
+</head>
+<body>
+<h1>DKMN</h1>
+<canvas id="tisch" role="img" tabindex="0" aria-label="Ein Stapel Lochkarten auf einem Leuchttisch; durch die gemeinsamen Löcher leuchtet DKMN"></canvas>
+<svg id="still" viewBox="0 0 352 100" aria-hidden="true"><path fill="#fff1d6" fill-rule="evenodd" d="M0 0H28C58 0 74 22 74 50S58 100 28 100H0ZM21 17V83H27C44 83 52 69 52 50S44 17 27 17ZM83 0H104V41L134 0H159L127.500 43 161 100H136L113.600 62 104 75.100V100H83ZM168 0H196.500L214 62 231.500 0H260V100H240.500V26L219.500 100H208.500L187.500 26V100H168ZM273 0H296L331.500 61.500V0H352V100H329L293.500 38.500V100H273Z"/></svg>
+<p><span></span></p>
+<script>
+(() => {
+    'use strict';
+    const Q = new URLSearchParams(location.search), RUHE = Q.has('ruhe'), MOMENT = +Q.get('moment') || 0;
+    const WENIG = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const cv = document.getElementById('tisch');
+    const gl = cv.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' });
+    if (!gl) { document.documentElement.classList.add('ohne'); return; }
+    let saat = 86;
+    const zufall = () => { saat = saat + 0x6D2B79F5 | 0; let t = Math.imul(saat ^ saat >>> 15, 1 | saat); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+    /* ---------- Karte ---------- */
+    const KB = 187.325, KH = 82.55, DX = 2.2098, DY = 6.35, X1 = 6.38, Y1 = 6.35, DICK = 0.178, N = 18, je = 9;
+    /* DKMN als Lochbild: Zeilen 12, 11, 0 bis 9; zwei Stapel zu je neun Karten, DK und MN */
+    const ZEICHEN = {
+        D: '##################..........|#######################.....|#######.......###########...|#######...........#########.|#######.............########|#######..............#######|#######..............#######|#######.............########|#######...........#########.|#######.......###########...|#######################.....|##################..........',
+        K: '#######............#########..|#######.........#########.....|#######.......#########.......|#######....#########..........|#######..#########............|#################.............|###################...........|##########..#########.........|########......#########.......|#######.........#########.....|#######...........#########...|#######.............#########.',
+        M: '##########..............##########|###########............###########|############..........############|#############........#############|#######.######......######.#######|#######..######....######..#######|#######...######..######...#######|#######....############....#######|#######.....##########.....#######|#######......########......#######|#######.......######.......#######|#######........####........#######',
+        N: '#########.............#######|###########...........#######|############..........#######|##############........#######|#######.########......#######|#######...########....#######|#######....########...#######|#######......########.#######|#######........##############|#######..........############|#######...........###########|#######.............#########'
+    };
+    function lochbild(namen, luft) {
+        const breite = [...namen].reduce((s, z) => s + ZEICHEN[z].split('|')[0].length, 0) + luft * (namen.length - 1); let x = Math.round((72 - breite) / 2);
+        const spalten = new Uint16Array(80);
+        for (const z of namen) { const r = ZEICHEN[z].split('|'); r.forEach((zeile, y) => [...zeile].forEach((c, i) => { if (c === '#') spalten[x + i] |= 1 << y; })); x += r[0].length + luft; }
+        return spalten;
+    }
+    /* Gut ein Drittel der freien Lochstellen trägt den Text dieser Seite, sieben Bit je Zeichen. */
+    const bytes = new TextEncoder().encode(document.documentElement.outerHTML.replace(/\s+/g, ' ')); let bit = 0;
+    const naechstes = () => { const b = bytes[Math.floor(bit / 7) % bytes.length] >> 6 - bit % 7 & 1; bit++; return b; };
+    const lochung = new Uint16Array(80 * N);
+    function lochen() {
+        bit = 7 * 400;
+        [lochbild('DK', 4), lochbild('MN', 4)].forEach((bild, b) => {
+            const ab = b * je;
+            for (let k = ab; k < ab + je; k++) for (let s = 0; s < 72; s++) { let w = 0; for (let z = 0; z < 12; z++) if ((s * 7 + z * 5 + k * 3) % 11 < 4 && naechstes()) w |= 1 << z; lochung[k * 80 + s] = w | bild[s]; }
+            /* Restlicht: was zufällig in allen Karten gelocht ist, wird in einer verschlossen */
+            for (let s = 0; s < 72; s++) { let u = 4095; for (let k = ab; k < ab + je; k++) u &= lochung[k * 80 + s]; const zuviel = u & ~bild[s]; for (let z = 0; z < 12; z++) if (zuviel >> z & 1) lochung[(ab + (s * 5 + z) % je) * 80 + s] &= ~(1 << z); }
+            for (let k = ab; k < ab + je; k++) { let q = 0; for (let s = 0; s < 72; s++) q = (q * 31 + lochung[k * 80 + s]) % 99999989; String(q).padStart(8, '0').split('').forEach((z, i) => { lochung[k * 80 + 72 + i] = 1 << +z + 2; }); }
+        });
+    }
+
+    /* ---------- Bewegung: starre Karten, Reibung untereinander, Anschlag beim Ausrichten ---------- */
+    const karten = Array.from({ length: N }, (_, i) => ({ i, x: 0, y: 0, a: 0, vx: 0, vy: 0, va: 0, hub: 0, vh: 0, nx: (zufall() - 0.5) * 0.20, ny: (zufall() - 0.5) * 0.16, na: (zufall() - 0.5) * 0.0010, rosa: [0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0][i], hx: 0, hy: 0, lage: 0, ziel: null }));
+    const TRAEGE = (KB * KB + KH * KH) / 12;
+    let platz = [0, 0], uhr = 0, beruehrt = -9, zustand = 'ruht', seit = 0, stoss = 0, faecherBis = 0;
+    function heim() { for (const k of karten) { const s = k.i < je ? -1 : 1; k.lage = k.i % je; k.hx = s * platz[0]; k.hy = s * platz[1]; } }
+    function schieben(px, py, vx, vy, fest) {
+        /* Die Hand liegt auf der obersten Karte unter dem Zeiger; nach unten nimmt die Mitnahme ab. */
+        let oben = null; for (const k of karten) { const dx = px - k.hx - k.x, dy = py - k.hy - k.y, c = Math.cos(k.a), s = Math.sin(k.a); if (Math.abs(c * dx + s * dy) < KB / 2 && Math.abs(c * dy - s * dx) < KH / 2) { oben = k; break; } }
+        if (!oben) return false;
+        const stapel = Math.floor(oben.i / je), tiefe = fest ? 0.62 : 0.42;
+        for (const k of karten) {
+            if (Math.floor(k.i / je) !== stapel || k.i < oben.i) continue;
+            const t = 1 - (k.lage - oben.lage) / (je * tiefe + 1); if (t <= 0) continue;
+            const rx = px - k.hx - k.x, ry = py - k.hy - k.y, f = 0.75 * t ** 1.3, dx = (vx * t - (k.vx - k.va * ry)) * f, dy = (vy * t - (k.vy + k.va * rx)) * f, m = 1 / (1 + (rx * rx + ry * ry) / TRAEGE);
+            k.vx += dx * m; k.vy += dy * m; k.va += (rx * dy - ry * dx) / TRAEGE * m; k.vh += 6 * t;
+        }
+        return true;
+    }
+    function anschlag(p, v, a, h) {                                    /* konstante Kraft zur Kante, dort fast unelastisch */
+        if (p === 0 && Math.abs(v) < 1e-6) return [0, 0];
+        const r = p > 0 || (p === 0 && v > 0) ? 1 : -1; v -= r * a * h; v *= Math.exp(-1.2 * h); const n = p + v * h;
+        if (n * r <= 0) { const w = -v * 0.16; return Math.abs(w) < a * 0.012 ? [0, 0] : [r * 1e-4, w]; }
+        return [n, v];
+    }
+    let laut = 0;
+    function rechnen(dt) {
+        const n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n; let bewegt = false;
+        for (let s = 0; s < n; s++) {
+            uhr += h; if (zustand === 'hand' && uhr - beruehrt > 0.75) { zustand = 'richten'; seit = uhr; } if (zustand === 'faecher' && uhr > faecherBis) { zustand = 'richten'; seit = uhr; }
+            for (const k of karten) {
+                if (zustand === 'faecher' && k.ziel) {
+                    const w = 5.2, e = Math.max(0, Math.min(1, (uhr - seit - k.lage * 0.018) * 4)); for (const [p, v, z] of [['x', 'vx', k.ziel[0]], ['y', 'vy', k.ziel[1]], ['a', 'va', k.ziel[2]]]) k[v] += e * (w * w * (z - k[p]) - 2 * w * k[v]) * h;
+                    k.x += k.vx * h; k.y += k.vy * h; k.a += k.va * h; k.vh += (k.ziel[3] - k.hub) * 120 * h;
+                } else if (zustand === 'richten') {
+                    const e = uhr - seit - (je - 1 - k.lage) * 0.014; if (e > 0) { const vorher = Math.abs(k.vx) + Math.abs(k.vy); [k.x, k.vx] = anschlag(k.x, k.vx, 900, h); [k.y, k.vy] = anschlag(k.y, k.vy, 760, h); [k.a, k.va] = anschlag(k.a, k.va, 8.5, h); laut = Math.max(laut, vorher - Math.abs(k.vx) - Math.abs(k.vy)); }
+                } else {
+                    const v = Math.hypot(k.vx, k.vy), b = Math.max(0, 1 - (420 * h) / (v + 1e-6)) * Math.exp(-3.2 * h); k.vx *= b; k.vy *= b; k.va *= Math.max(0, 1 - 3.2 * h / (Math.abs(k.va) + 1e-6)) * Math.exp(-3.2 * h);
+                    k.x += k.vx * h; k.y += k.vy * h; k.a += k.va * h;
+                }
+                k.vh += (-90 * k.hub - 15 * k.vh) * h; k.hub = Math.max(0, k.hub + k.vh * h); if (!k.hub && k.vh < 0) k.vh = 0;
+            }
+            /* benachbarte Karten schleifen aufeinander */
+            if (zustand !== 'faecher') for (let i = 1; i < N; i++) { const a = karten[i - 1], b = karten[i]; if (!b.lage) continue; const f = (zustand === 'richten' ? 0.4 : 2.2) * h; const dx = (a.vx - b.vx) * f, dy = (a.vy - b.vy) * f, da = (a.va - b.va) * f; a.vx -= dx; a.vy -= dy; a.va -= da; b.vx += dx; b.vy += dy; b.va += da; }
+        }
+        for (const k of karten) if (Math.abs(k.vx) + Math.abs(k.vy) > 0.02 || Math.abs(k.va) > 1e-4 || k.hub > 0.004 || (zustand !== 'ruht' && (k.x || k.y || k.a))) bewegt = true;
+        if (zustand === 'richten' && !bewegt) zustand = 'ruht';
+        return bewegt;
+    }
+    function faecher() {                                              /* Enter: der Stapel wird zum Fächer */
+        zustand = 'faecher'; seit = uhr; faecherBis = uhr + 2.9; const spanne = 1.0, py = 70;
+        for (const k of karten) { const t = (k.lage + 0.5) / je * 2 - 1, w = -t * spanne / 2 * (1 + 0.05 * Math.sin(k.i * 5.1)); k.ziel = [Math.sin(w) * py + t * -6, py - Math.cos(w) * py + 3, w, 1.1 + (je - k.lage) * 0.05]; }
+    }
+
+    /* ---------- Grafik ---------- */
+    const VS = `#version 300 es
+        void main() { gl_Position = vec4(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1., 0., 1.); }`;
+    const FS = `#version 300 es
+        precision highp float; precision highp int; precision highp usampler2D;
+        const int N = ${N}; const vec2 K = vec2(${KB}, ${KH}), R = vec2(${DX}, ${DY}), A = vec2(${X1}, ${Y1});
+        uniform usampler2D uLoch; uniform sampler2D uDruck;
+        uniform vec4 uOrt[N], uHoehe[N];                                 /* x, y, cos, sin | z, Neigung x, y, Farbe */
+        uniform vec2 uGross; uniform float uMm; uniform vec2 uLicht; uniform vec2 uFeld;
+        out vec4 aus;
+        const vec2 BLICK = vec2(0., -.17); const vec3 LAMPE = vec3(1., .985, .96) * .56;
+        vec2 aufKarte(int j, vec2 p) { vec2 d = p - uOrt[j].xy - BLICK * uHoehe[j].x; vec4 o = uOrt[j]; return vec2(o.z * d.x + o.w * d.y, o.z * d.y - o.w * d.x); }
+        float hoehe(int j, vec2 q) { return uHoehe[j].x + dot(uHoehe[j].yz, q); }
+        /* Deckung der Karte j an der Stelle q, Übergangsbreite w in mm */
+        float deckung(int j, vec2 q, float w) {
+            vec2 h = K * .5, d = abs(q) - h; float s = max(d.x, d.y);
+            s = max(s, dot(q + h, vec2(-.868, -.496)) + 5.52);                    /* Eckenschnitt 6,35 x 11,1 mm */
+            if (s > w) return 0.;
+            float c = 1. - smoothstep(-w, w, s);
+            vec2 g = (q + h - A) / R; ivec2 i = ivec2(floor(g + .5));
+            if (i.x < 0 || i.x > 79 || i.y < 0 || i.y > 11) return c;
+            if ((texelFetch(uLoch, ivec2(i.x, j), 0).r >> uint(i.y) & 1u) == 0u) return c;
+            vec2 e = abs((g - vec2(i)) * R) - vec2(.70, 1.5875); vec2 o = smoothstep(vec2(w), vec2(-w), e);
+            return c * (1. - o.x * o.y);
+        }
+        float hash(vec2 p) { p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+        float faser(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.), f.x), f.y); }
+        /* je Stapel ein Leuchtfeld aus Opalglas, etwas kleiner als die Karte */
+        float feld(vec2 p) { p -= uFeld * (dot(p, uFeld) > 0. ? 1. : -1.); vec2 d = abs(p) - vec2(86.5, 37.) + 2.5; float s = length(max(d, 0.)) + min(max(d.x, d.y), 0.) - 2.5; return smoothstep(.35, -.35, s) * (1. - .16 * smoothstep(-14., 0., s)); }
+        vec3 leuchten(vec2 p) { return vec3(1., .70, .38) * 3.6 * feld(p); }
+        void main() {
+            vec2 p = (vec2(gl_FragCoord.x, uGross.y - gl_FragCoord.y) - uGross * .5) * uMm;
+            float w = uMm * .62, c[N]; vec2 q[N];
+            for (int j = 0; j < N; j++) { q[j] = aufKarte(j, p); c[j] = deckung(j, q[j], w); }
+            vec3 durch[N + 1]; durch[N] = leuchten(p);                          /* Licht, das von unten bei Karte j ankommt */
+            for (int j = N - 1; j >= 0; j--) durch[j] = durch[j + 1] * mix(vec3(1.), uHoehe[j].w > .5 ? vec3(.52, .30, .21) : vec3(.40, .37, .32), c[j]);
+            vec3 f = vec3(0.); float rest = 1.;
+            for (int j = 0; j < N && rest > .01; j++) {
+                if (c[j] < .004) continue;
+                vec2 k = q[j]; float z = hoehe(j, k), frei = 1., nah = 1.;
+                for (int o = 0; o < j; o++) {                               /* Schatten der höher liegenden Karten */
+                    float dz = max(hoehe(o, k) - z, .05); vec2 v = p - BLICK * z;
+                    vec2 a = aufKarte(o, v + uLicht * dz + BLICK * uHoehe[o].x);
+                    frei *= 1. - .86 * deckung(o, a, .06 + .30 * dz + w);
+                    if (o == j - 1) nah = 1. - .45 * deckung(o, a - uLicht * dz, .30 + .5 * dz) * exp(-dz * .25);
+                }
+                vec3 papier = uHoehe[j].w > .5 ? vec3(.800, .520, .500) : vec3(.480, .570, .655);
+                float korn = faser(k * vec2(1.6, 7.) + float(j) * 7.3) + faser(k * vec2(9., 11.) - float(j) * 3.1); papier *= .965 + .035 * korn;
+                /* Vordruck und die Klarschrift der Prüfsumme am oberen Rand */
+                vec2 u = (k + K * .5) / K; float druck = texture(uDruck, vec2(u.x, u.y * .94)).r;
+                vec2 g = (k + K * .5 - vec2(A.x - R.x * .5, 1.5)) / vec2(R.x, 3.);
+                if (g.y > 0. && g.y < 1. && g.x >= 72. && g.x < 80.) {
+                    int zf = int(log2(float(texelFetch(uLoch, ivec2(int(g.x), j), 0).r)) + .5) - 2;
+                    druck = max(druck, textureLod(uDruck, vec2((float(zf) + fract(g.x)) * .02, .945 + g.y * .05), 0.).r * 1.25);
+                }
+                papier *= mix(vec3(1.), uHoehe[j].w > .5 ? vec3(.62, .40, .42) : vec3(.40, .47, .58), druck * .85);
+                float neig = 1. + dot(uHoehe[j].yz, vec2(-7., -9.));
+                vec3 auflicht = LAMPE * (.20 * nah + .56 * frei * neig) * (1.08 - .0009 * (p.x + p.y));
+                vec3 l = papier * auflicht + durch[j + 1] * (uHoehe[j].w > .5 ? vec3(.52, .30, .21) : vec3(.40, .37, .32)) * .8;
+                f += rest * c[j] * l; rest *= 1. - c[j];
+            }
+            if (rest > .004) {                                             /* Tischplatte: matt lackiert, mit den Schatten der Karten */
+                float frei = 1.; for (int o = 0; o < N; o++) { float dz = uHoehe[o].x + .4; frei *= 1. - .30 * deckung(o, aufKarte(o, p + uLicht * dz + BLICK * uHoehe[o].x), .25 + .55 * dz); }
+                vec3 platte = vec3(.410, .365, .312) * (.985 + .015 * faser(p * 5.)) * LAMPE * (.26 + .50 * frei) * (1.08 - .0009 * (p.x + p.y)) * mix(1.05, .70, smoothstep(.3, 1.3, length(p * 2. / (uGross * uMm))));
+                float g = feld(p); f += rest * (platte * (1. - g) + leuchten(p));
+            }
+            aus = vec4(sqrt(1. - exp(-1.55 * f)), 1.);
+        }`;
+    /* Überstrahlung: helle Stellen viertelgroß weichgezeichnet und dazugegeben */
+    const HELL = `#version 300 es
+        precision highp float; uniform sampler2D uBild; uniform vec2 uSchritt; uniform float uErst; out vec4 aus;
+        void main() {
+            vec2 u = gl_FragCoord.xy * abs(uSchritt.x + uSchritt.y); vec2 t = vec2(textureSize(uBild, 0)); vec3 s = vec3(0.);
+            if (uErst > .5) { for (int i = 0; i < 4; i++) { vec3 c = texture(uBild, (gl_FragCoord.xy * 4. + vec2(i & 1, i >> 1) * 2. - 1.) / t).rgb; c *= c; s += max(c - .62, 0.) * .25; } }
+            else { u = gl_FragCoord.xy / t; float g = 0.; for (int i = -8; i <= 8; i++) { float w = exp(-float(i * i) / 22.); s += w * texture(uBild, u + uSchritt * float(i)).rgb; g += w; } s /= g; }
+            aus = vec4(s, 1.);
+        }`;
+    const ENDE = `#version 300 es
+        precision highp float; uniform sampler2D uBild, uGlanz; uniform vec2 uGross; out vec4 aus;
+        float r(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715)))); }
+        void main() {
+            vec2 u = gl_FragCoord.xy / uGross; vec3 c = texture(uBild, u).rgb; c = c * c + texture(uGlanz, u).rgb * vec3(1., .66, .34) * 1.25;
+            c = min(c, 1.); c = mix(12.92 * c, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c));
+            aus = vec4(c + (r(gl_FragCoord.xy) - .5) / 255., 1.);
+        }`;
+    const progs = {}; let vordruck = null, ziel = null;
+    function einrichten() {
+        const s = (a, b) => { const x = gl.createShader(a); gl.shaderSource(x, b); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(x)); return x; };
+        for (const [n, f] of [['karte', FS], ['hell', HELL], ['ende', ENDE]]) { const p = gl.createProgram(); gl.attachShader(p, s(gl.VERTEX_SHADER, VS)); gl.attachShader(p, s(gl.FRAGMENT_SHADER, f)); gl.linkProgram(p); progs[n] = { p, u: new Proxy({}, { get: (o, k) => k in o ? o[k] : o[k] = gl.getUniformLocation(p, k) }) }; }
+        gl.bindVertexArray(gl.createVertexArray()); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); ziel = null;
+        const tex = (e, f) => { gl.activeTexture(gl.TEXTURE0 + e); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); };
+        tex(0, gl.NEAREST); tex(1, gl.LINEAR);
+        if (!vordruck) vordruck = drucken();
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, vordruck.width, vordruck.height, 0, gl.RED, gl.UNSIGNED_BYTE, vordruck.d); gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); const an = gl.getExtension('EXT_texture_filter_anisotropic'); if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, 4);
+        gl.useProgram(progs.karte.p); gl.uniform1i(progs.karte.u.uLoch, 0); gl.uniform1i(progs.karte.u.uDruck, 1);
+    }
+    /* Vordruck: Ziffern an jeder Lochstelle der Zeilen 0 bis 9, Spaltennummern, Trennlinie vor Spalte 73; darunter ein Streifen Ziffern */
+    function drucken() {
+        const m = 3072 / KB, b = 3072, h = Math.round(KH * m / 0.94), c0 = document.createElement('canvas'); c0.width = b; c0.height = h;
+        const c = c0.getContext('2d', { willReadFrequently: true }); c.fillStyle = c.strokeStyle = '#000'; c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+        const F = "'Arial Narrow', 'Helvetica Neue', Arial, sans-serif"; c.save(); c.scale(m, m);
+        for (let s = 0; s < 80; s++) {
+            const x = X1 + s * DX; c.font = '2.4px ' + F; for (let z = 0; z < 10; z++) c.fillText(z, x, Y1 + (z + 2) * DY + 0.85, 1.5);
+            c.font = '1.15px ' + F; for (const y of [Y1 + 2.5 * DY + 0.4, Y1 + 11.5 * DY + 0.4]) c.fillText(s + 1, x, y, 1.9);
+        }
+        c.lineWidth = 0.14; c.beginPath(); const t = X1 + 71.5 * DX; c.moveTo(t, 9); c.lineTo(t, KH - 2); c.stroke();
+        c.restore(); c.font = Math.round(h * 0.046) + "px 'Courier New', Courier, monospace"; const bb = b * 0.02; for (let z = 0; z < 10; z++) c.fillText(z, (z + 0.5) * bb, h * (0.945 + 0.040), bb * 0.86);
+        const p = c.getImageData(0, 0, b, h).data, d = new Uint8Array(b * h); for (let i = 0; i < d.length; i++) d[i] = p[4 * i + 3];
+        return { width: b, height: h, d };
+    }
+
+    let W = 0, H = 0, dpr = 1, mm = 5, guete = 1, bw = 0, bh = 0;
+    function flaechen() {
+        bw = Math.round(W * dpr * guete); bh = Math.round(H * dpr * guete); cv.width = bw; cv.height = bh;
+        if (ziel) for (const z of ziel) { gl.deleteTexture(z.t); gl.deleteFramebuffer(z.f); }
+        ziel = [[bw, bh], [Math.ceil(bw / 4), Math.ceil(bh / 4)], [Math.ceil(bw / 4), Math.ceil(bh / 4)]].map(([b, h], i) => {
+            const t = gl.createTexture(), f = gl.createFramebuffer(); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, b, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            for (const a of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, a, gl.LINEAR); for (const a of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, a, gl.CLAMP_TO_EDGE);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); return { t, f, b, h };
+        });
+    }
+    function einteilen() {
+        const w = innerWidth, h = innerHeight, d = Math.min(2, devicePixelRatio || 1); if (w === W && h === H && d === dpr) return false;
+        if (!W) lochen(); W = w; H = h; dpr = d;
+        const neben = w * 0.93 / (2 * KB + 8), unter = Math.min(w * 0.91 / KB, h * 0.76 / (2 * KH + 10)), reihe = neben > unter * 0.85;   /* DKMN in einer Zeile oder DK über MN */
+        platz = reihe ? [KB / 2 + 4, 0] : [0, KH / 2 + 5]; mm = reihe ? neben : unter; heim();
+        gl.activeTexture(gl.TEXTURE0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, 80, N, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, lochung);
+        flaechen(); return true;
+    }
+    const ort = new Float32Array(4 * N), hoehe = new Float32Array(4 * N);
+    function zeichnen() {
+        if (gl.isContextLost()) return;
+        for (const k of karten) {
+            const a = k.a + k.na, i = 4 * k.i, z = (je - 1 - k.lage) * DICK; let hub = 0; for (let j = k.i; j < N && Math.floor(j / je) === Math.floor(k.i / je); j++) hub = Math.max(hub, karten[j].hub * 0.8); hub = Math.max(hub, k.hub);
+            ort[i] = k.hx + k.x + k.nx + stoss; ort[i + 1] = k.hy + k.y + k.ny; ort[i + 2] = Math.cos(a); ort[i + 3] = Math.sin(a);
+            hoehe[i] = z + hub; hoehe[i + 1] = -0.010 * hub * Math.sin(k.i * 2.4); hoehe[i + 2] = 0.012 * hub * Math.cos(k.i * 1.7); hoehe[i + 3] = k.rosa;
+        }
+        let u = progs.karte.u; gl.useProgram(progs.karte.p); gl.bindFramebuffer(gl.FRAMEBUFFER, ziel[0].f); gl.viewport(0, 0, bw, bh);
+        gl.uniform4fv(u.uOrt, ort); gl.uniform4fv(u.uHoehe, hoehe); gl.uniform2f(u.uGross, bw, bh); gl.uniform2f(u.uFeld, ...platz); gl.uniform1f(u.uMm, 1 / (mm * dpr * guete)); const l = RUHE || MOMENT || WENIG ? 0 : Math.sin(uhr * 0.23) * 0.18; gl.uniform2f(u.uLicht, -0.85 + l, -0.95 - l * 0.5); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        u = progs.hell.u; gl.useProgram(progs.hell.p); gl.uniform1i(u.uBild, 2); gl.activeTexture(gl.TEXTURE2); gl.viewport(0, 0, ziel[1].b, ziel[1].h);
+        const s = Math.max(0.5, mm * dpr * guete / 4 * 0.72);
+        for (const [q, z, x, y, e] of [[0, 1, 0, 0, 1], [1, 2, s, 0, 0], [2, 1, 0, s, 0]]) { gl.bindTexture(gl.TEXTURE_2D, ziel[q].t); gl.bindFramebuffer(gl.FRAMEBUFFER, ziel[z].f); gl.uniform2f(u.uSchritt, x / ziel[1].b, y / ziel[1].h); gl.uniform1f(u.uErst, e); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+        u = progs.ende.u; gl.useProgram(progs.ende.p); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, bw, bh); gl.uniform1i(u.uBild, 2); gl.uniform1i(u.uGlanz, 3); gl.uniform2f(u.uGross, bw, bh);
+        gl.bindTexture(gl.TEXTURE_2D, ziel[0].t); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, ziel[1].t); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    /* ---------- Hände ---------- */
+    const finger = new Map(); const ortVon = e => ({ x: (e.clientX - W / 2) / mm, y: (e.clientY - H / 2) / mm });
+    function hand(id, p, t, fest) {
+        const f = finger.get(id); if (f && t > f.t) { const d = Math.max(0.006, (t - f.t) / 1000), g = Math.min(1, 900 / Math.max(1, Math.hypot(p.x - f.x, p.y - f.y) / d)); if (schieben(f.x, f.y, (p.x - f.x) / d * g, (p.y - f.y) / d * g, f.fest)) { zustand = 'hand'; beruehrt = uhr; } }
+        finger.set(id, { ...p, t, fest: f ? f.fest : fest }); wach();
+    }
+    cv.addEventListener('pointermove', e => hand(e.pointerId, ortVon(e), e.timeStamp, false));
+    cv.addEventListener('pointerdown', e => { finger.set(e.pointerId, { ...ortVon(e), t: e.timeStamp, fest: true }); const p = ortVon(e); for (const k of karten) if (Math.abs(p.x - k.hx) < KB / 2 && Math.abs(p.y - k.hy) < KH / 2 && k.lage < 4) k.vh += 14 - 3 * k.lage; wach(); });
+    for (const k of ['pointerup', 'pointercancel', 'pointerleave']) cv.addEventListener(k, e => finger.delete(e.pointerId));
+    for (const k of ['touchstart', 'touchmove', 'gesturestart']) cv.addEventListener(k, e => e.preventDefault(), { passive: false });
+    cv.addEventListener('keydown', e => {
+        const s = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (s) { for (const r of [-1, 1]) schieben(r * platz[0] + 38, r * platz[1] - 14, s[0] * 190, s[1] * 190, true); zustand = 'hand'; beruehrt = uhr; wach(); }
+        else if (e.key === 'Enter' || e.key === ' ') { faecher(); wach(); }
+        else return;
+        e.preventDefault();
+    });
+
+    /* ---------- Takt; ohne Bewegung wird nicht gezeichnet ---------- */
+    let anfrage = 0, weck = 0, vorher = 0, schnitt = 12, warten = 0;
+    function takt(jetzt) {
+        anfrage = 0; const roh = vorher ? jetzt - vorher : 16, dt = Math.min(0.04, roh / 1000); vorher = jetzt;
+        const bewegt = rechnen(dt); if (laut > 60) stoss += 0.10; laut = 0; stoss *= Math.exp(-dt * 22);
+        zeichnen();
+        if (vorher && roh < 200) { schnitt += (roh - schnitt) * 0.08; if (++warten > 24 && schnitt > 25 && guete > 0.4) { guete = Math.max(0.4, guete * 0.8); warten = 0; schnitt = 16; flaechen(); } }
+        if (bewegt || zustand !== 'ruht' || uhr - beruehrt < 0.8) { wach(); return; }
+        vorher = 0; if (guete < 1) { const g = guete; guete = 1; flaechen(); zeichnen(); guete = g; bw = 0; }     /* Standbild in voller Schärfe */
+        if (!WENIG) weck = setTimeout(regen, 2600 + 3200 * Math.random());
+    }
+    /* Leerlauf: ab und zu rutscht eine Karte ein wenig heraus und wird zurückgestoßen; das Licht zuckt dort kurz */
+    function regen() { if (document.hidden) { weck = setTimeout(regen, 4000); return; } uhr += 4; const k = karten[Math.floor(Math.random() * N)]; k.vx = (Math.random() - 0.5) * 60; k.vy = 22 + 24 * Math.random(); k.va = (Math.random() - 0.5) * 0.30; zustand = 'hand'; beruehrt = uhr - 0.35; wach(); }
+    function wach() { clearTimeout(weck); if (RUHE || MOMENT) return; if (!anfrage && !document.hidden) { if (!bw) flaechen(); anfrage = requestAnimationFrame(takt); } }
+    function augenblick() {
+        for (const k of karten) k.x = k.y = k.a = k.vx = k.vy = k.va = k.hub = k.vh = 0;
+        const zug = (x0, y0, x1, y1, n, fest) => { for (let i = 0; i < n; i++) { const u = i / n; if (schieben(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, (x1 - x0) / (n / 60), (y1 - y0) / (n / 60), fest)) { zustand = 'hand'; beruehrt = uhr; } rechnen(1 / 60); } };
+        const [a, o] = [-platz[0], -platz[1]];
+        if (MOMENT === 1) { zug(a + 50, o - 10, a + 82, o - 34, 16, true); zug(-a - 60, -o + 10, -a - 84, -o + 30, 12, false); for (let i = 0; i < 14; i++) rechnen(1 / 60); }
+        if (MOMENT === 2) { faecher(); for (let i = 0; i < 130; i++) rechnen(1 / 60); }
+        if (MOMENT === 3) { zug(a + 50, o - 10, a + 84, o - 26, 14, true); for (let i = 0; i < 58; i++) rechnen(1 / 60); }
+        zeichnen();
+    }
+    document.addEventListener('visibilitychange', () => { vorher = 0; wach(); });
+    addEventListener('resize', () => { if (einteilen()) { augenblick(); wach(); } });
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); cancelAnimationFrame(anfrage); clearTimeout(weck); anfrage = -1; });
+    cv.addEventListener('webglcontextrestored', () => { anfrage = 0; W = 0; einrichten(); einteilen(); wach(); });
+    einrichten(); einteilen(); augenblick();
+    if (RUHE || MOMENT) requestAnimationFrame(zeichnen); else { if (!WENIG) { schieben(60 - platz[0], -platz[1] - 12, 150, -90, true); schieben(platz[0] - 60, platz[1] + 12, -120, 80, true); zustand = 'hand'; beruehrt = uhr - 0.45; } wach(); }
+})();
+</script>
+</body>
+</html>

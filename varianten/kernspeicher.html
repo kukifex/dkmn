@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<!--
+DKMN, Kernspeicher
+Idee:    DKMN liegt wirklich in einem Magnetkernspeicher: Ferritringe auf Kupferdraht, jeder Ring ein Bit, gelesen wie unter dem Kerr-Mikroskop.
+Technik: WebGL2 ohne Bibliothek. Je Bildpunkt ein Sehstrahl durch das Zellraster, Ring und Drähte analytisch geschnitten, ein Schattenstrahl
+         zum Flächenlicht, echte Linse mit Schärfentiefe; die Bilder werden zu einer Langzeitbelichtung gemittelt, ruht alles, ruht auch der Rechner.
+Richtig: Koinzidenzstrom (X und Y je halber Strom, nur am Kreuzungspunkt kippt der Kern), rechteckige Hysterese, Leseleitung diagonal,
+         Kerne im Fischgrätmuster, Zeile löschen und zurückschreiben. Buchstaben selbst gezeichnet.
+Schalter: ?ruhe  ?moment=1 (Schreibspur)  2 (Umkehrung läuft)  3 (Zeilen kehren zurück)
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#1a1512">
+<title>DKMN</title>
+<style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1a1512; overscroll-behavior: none; }
+    #buehne, #ersatz { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+    #buehne { touch-action: none; cursor: crosshair; outline: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+    #buehne:focus-visible { outline: 2px solid #e9b48a; outline-offset: -5px; }
+    #ersatz { display: none; }
+    .ohne-gl #buehne { display: none; }
+    .ohne-gl #ersatz { display: block; }
+    h1 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    footer { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between;
+        padding: 0 max(22px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(22px, env(safe-area-inset-left));
+        font: 400 12px/1.4 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; letter-spacing: .02em;
+        color: rgba(255,240,226,.62); pointer-events: none; }
+    footer a { color: inherit; text-decoration: none; pointer-events: auto; padding: 8px 8px 8px 0; margin: -8px 0; }
+    footer a:hover, footer a:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+    footer a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<h1>DKMN</h1>
+<canvas id="buehne" role="img" tabindex="0" aria-label="DKMN, gespeichert in den Ferritkernen eines Magnetkernspeichers"></canvas>
+<svg id="ersatz" role="img" aria-label="DKMN" preserveAspectRatio="xMidYMid meet" fill="#e8d9c8"></svg>
+<footer><span></span></footer>
+<script>
+'use strict';
+// ---------------------------------------------------------------- Schalter
+const PARAM = new URLSearchParams(location.search);
+const MOMENT = PARAM.has('moment') ? (+PARAM.get('moment') || 1) : 0;
+const RUHE = PARAM.has('ruhe') || MOMENT > 0;
+const WENIG = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const el = document.getElementById('buehne');
+const klemm = (x, a, b) => x < a ? a : x > b ? b : x;
+const weich = (a, b, x) => { x = klemm((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+
+// ---------------------------------------------------------------- Buchstaben: eigene Grotesk, Versalhöhe 1, y nach unten
+// s = Stammstärke, b = Balkenstärke, w = Breite
+const GLYPHE = {
+    D: (w, s, b) => `M0 0H${w * .46}C${w * .82} 0 ${w} .2 ${w} .5S${w * .82} 1 ${w * .46} 1H0Z` +
+        `M${s} ${b}V${1 - b}H${w * .44}C${w - s - .09} ${1 - b} ${w - s} .73 ${w - s} .5S${w - s - .09} ${b} ${w * .44} ${b}Z`,
+    K: (w, s) => {
+        const a = s * 1.24, y1 = .40, y2 = y1 + s * 1.36, o = w - a - .015;      // oberer Arm trifft den Stamm zwischen y1 und y2
+        const t = .36, px = o + (s - o) * (1 - t) + a * .1, py = y1 * (1 - t);   // Ansatz des Beins auf dem Arm
+        return `M0 0H${s}V1H0Z M${o} 0H${w - .015}L${s} ${y2}V${y1}Z M${px} ${py + .06}L${w} 1H${w - a}L${s + (px - s) * .30} ${y1 + .13}Z`;
+    },
+    M: (w, s) => {
+        const d = s * 1.12, m = w / 2, v = .80;
+        return `M0 0H${s}V1H0Z M${w - s} 0H${w}V1H${w - s}Z M0 0H${d}L${m} ${v - s * 1.35}V${v}H${m - s * .32}Z M${w} 0L${m + s * .32} ${v}H${m}V${v - s * 1.35}L${w - d} 0Z`;
+    },
+    N: (w, s) => {
+        const d = s * 1.12;
+        return `M0 0H${s}V1H0Z M${w - s} 0H${w}V1H${w - s}Z M0 0H${d}L${w} 1H${w - d}Z`;
+    }
+};
+// Satz: eine Zeile oder DK / MN als gleich breiter Block. Liefert Buchstaben mit Ort (Einheit Versalhöhe) und Gesamtmaß
+// raster > 0: Orte, Breiten und Stämme rasten auf ganze Zellen (raster = Zellen je Versalhöhe in der Waagerechten)
+function satz(zwei, s = .2, b = .17, raster = 0) {
+    const f = v => raster ? Math.round(v * raster) / raster : v; s = f(s);
+    const z = zwei ? [['D', 0, 0, .83], ['K', .97, 0, .87], ['M', 0, 1.2, .94], ['N', 1.08, 1.2, .76]]
+        : [['D', 0, 0, .76], ['K', .90, 0, .79], ['M', 1.79, 0, .95], ['N', 2.90, 0, .77]];
+    const q = z.map(([c, x, y, w]) => ({ c, x: f(x), y, w: f(w), pfad: GLYPHE[c](f(w), s, b) }));
+    return { b: Math.max(...q.map(l => l.x + l.w)), h: zwei ? 2.2 : 1, z: q };
+}
+// Flächendeckung der Buchstaben in einem Raster aus nx x ny Zellen; Versalhöhe hx Zellen breit- und hy Zellen hochgerechnet
+function deckung(S, nx, ny, x0, y0, hx, hy, k = 10) {
+    const c = document.createElement('canvas'); c.width = nx * k; c.height = ny * k;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    for (const l of S.z) {
+        g.setTransform(hx * k, 0, 0, hy * k, (x0 + l.x * hx) * k, (y0 + l.y * hy) * k);
+        g.fill(new Path2D(l.pfad), 'nonzero');
+    }
+    const p = g.getImageData(0, 0, c.width, c.height).data, a = new Float32Array(nx * ny);
+    for (let y = 0; y < ny * k; y++) for (let x = 0; x < nx * k; x++) a[(y / k | 0) * nx + (x / k | 0)] += p[(y * nx * k + x) * 4 + 3];
+    for (let i = 0; i < a.length; i++) a[i] /= 255 * k * k;
+    return a;
+}
+function ersatzbild() {
+    const zwei = innerWidth < innerHeight * .9, S = satz(zwei), v = document.getElementById('ersatz');
+    v.setAttribute('viewBox', `${-.12 * S.b} ${-.3} ${S.b * 1.24} ${S.h + .6}`);
+    v.innerHTML = S.z.map(l => `<path transform="translate(${l.x} ${l.y})" d="${l.pfad}"/>`).join('');
+    document.documentElement.classList.add('ohne-gl');
+}
+
+// ---------------------------------------------------------------- WebGL
+let gl = null;
+function programm(vs, fs) {
+    const p = gl.createProgram();
+    for (const [t, q] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+        const s = gl.createShader(t); gl.shaderSource(s, '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;\n' + q); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+        gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+    const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+    for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i).name.replace('[0]', ''); u[a] = gl.getUniformLocation(p, a); }
+    return { p, u };
+}
+function textur(w, h, intern, format, typ, filter, daten = null) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, intern, w, h, 0, format, typ, daten);
+    for (const f of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, f, filter);
+    for (const f of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, f, gl.CLAMP_TO_EDGE);
+    return t;
+}
+const VOLL = 'void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;gl_Position=vec4(p,0,1);}';   // ein Dreieck über das ganze Bild
+
+// ---------------------------------------------------------------- Ablauf: Auflösung, Taktung, Schlaf, Kontextverlust
+// W = { aufbau(), groesse(b, h, dichte), schritt(dt, t) -> aktiv, bild(t) -> nochArbeit, dichte }
+const Lauf = { stufe: 1, mittel: 16, letzte: 0, t: 0, wach: false, handle: 0 };
+function starte(W, attr) {
+    let verloren = false, zuletztB = 0, zuletztH = 0, folge = 0, vorher = 0, fest = false;
+    const holen = () => { gl = el.getContext('webgl2', Object.assign({ alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' }, attr)); return gl; };
+    const messen = () => {
+        const b = el.clientWidth || innerWidth, h = el.clientHeight || innerHeight;
+        const d = Math.min(devicePixelRatio || 1, W.dichte || 1.5) * Lauf.stufe;
+        const pb = Math.max(2, Math.round(b * d)), ph = Math.max(2, Math.round(h * d));
+        if (pb === zuletztB && ph === zuletztH) return;
+        zuletztB = el.width = pb; zuletztH = el.height = ph;
+        W.groesse(b, h, d);
+    };
+    const takt = jetzt => {
+        Lauf.handle = 0;
+        if (verloren || document.hidden) { Lauf.wach = false; return; }
+        const roh = jetzt - Lauf.letzte; Lauf.letzte = jetzt;
+        const dt = klemm(roh / 1000, .001, 1 / 24);
+        if (roh < 400 && !RUHE) {                         // Bildzeit messen; dauerhaft zu langsam -> eine Stufe weniger Auflösung
+            Lauf.mittel += (roh - Lauf.mittel) * .06; folge++;
+            if (folge === 60 && vorher) {                 // brachte die letzte Stufe nichts (z. B. Stromsparmodus mit 30 Bildern), zurück und dabei bleiben
+                if (Lauf.mittel > vorher * .93) { Lauf.stufe /= .82; fest = true; messen(); } vorher = 0;
+            }
+            if (folge > 75 && !fest && Lauf.mittel > 23 && Lauf.stufe > .45) { vorher = Lauf.mittel; Lauf.stufe *= .82; folge = 0; messen(); }
+        }
+        let weiter = true;
+        if (!MOMENT) { Lauf.t += dt; weiter = W.schritt(dt, Lauf.t); }
+        const offen = W.bild(Lauf.t);
+        if (weiter && !MOMENT || offen) Lauf.handle = requestAnimationFrame(takt); else Lauf.wach = false;
+    };
+    Lauf.wecke = () => { if (!Lauf.wach) { Lauf.wach = true; Lauf.letzte = performance.now() - 16; Lauf.handle = requestAnimationFrame(takt); } };
+    try {
+        if (!holen()) return ersatzbild();
+        W.aufbau(); messen();
+    } catch (f) { console.error(f); return ersatzbild(); }
+    if (MOMENT) W.moment(MOMENT);
+    addEventListener('resize', () => { messen(); Lauf.wecke(); });
+    if (window.ResizeObserver) new ResizeObserver(() => { if (!verloren) { messen(); Lauf.wecke(); } }).observe(el);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { Lauf.wach = false; Lauf.wecke(); } });
+    el.addEventListener('webglcontextlost', e => { e.preventDefault(); verloren = true; cancelAnimationFrame(Lauf.handle); Lauf.wach = false; });
+    el.addEventListener('webglcontextrestored', () => { verloren = false; zuletztB = 0; W.aufbau(); messen(); Lauf.wecke(); });
+    Lauf.wecke();
+}
+// Zeiger, mehrere Finger, Tastatur. rufe(id, x, y, art) mit x, y in CSS-Pixeln; art: 'zieh' | 'druck' | 'ende' | 'gross'
+function eingabe(rufe) {
+    const wo = e => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    const ab = new Map();
+    el.addEventListener('pointermove', e => { const [x, y] = wo(e); for (const q of (e.getCoalescedEvents && e.getCoalescedEvents().length ? e.getCoalescedEvents() : [e])) { const [a, b] = wo(q); rufe(e.pointerId, a, b, 'zieh'); }
+        const s = ab.get(e.pointerId); if (s && Math.hypot(x - s[0], y - s[1]) > 12) s[2] = 1; Lauf.wecke(); });
+    el.addEventListener('pointerdown', e => { const [x, y] = wo(e); ab.set(e.pointerId, [x, y, 0, e.timeStamp]); try { el.setPointerCapture(e.pointerId); } catch (f) { /* egal */ } rufe(e.pointerId, x, y, 'druck'); Lauf.wecke(); });
+    const hoch = e => { const [x, y] = wo(e), s = ab.get(e.pointerId); ab.delete(e.pointerId);
+        if (s && !s[2] && e.type === 'pointerup' && e.timeStamp - s[3] < 450) rufe(e.pointerId, x, y, 'gross');
+        if (e.pointerType !== 'mouse') rufe(e.pointerId, x, y, 'ende'); Lauf.wecke(); };
+    el.addEventListener('pointerup', hoch); el.addEventListener('pointercancel', hoch);
+    el.addEventListener('pointerleave', e => { rufe(e.pointerId, 0, 0, 'ende'); Lauf.wecke(); });
+    for (const n of ['touchstart', 'touchmove', 'gesturestart', 'contextmenu']) el.addEventListener(n, e => e.preventDefault(), { passive: false });
+    let kx = .5, ky = .5, uhr = 0;
+    el.addEventListener('keydown', e => {
+        const s = e.shiftKey ? .06 : .02, r = { ArrowLeft: [-s, 0], ArrowRight: [s, 0], ArrowUp: [0, -s], ArrowDown: [0, s] }[e.key];
+        if (r) { kx = klemm(kx + r[0], .02, .98); ky = klemm(ky + r[1] * 1.5, .02, .98); }
+        else if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault(); rufe(-1, kx * el.clientWidth, ky * el.clientHeight, r ? 'zieh' : 'gross'); Lauf.wecke();
+        clearTimeout(uhr); uhr = setTimeout(() => { rufe(-1, 0, 0, 'ende'); Lauf.wecke(); }, 900);
+    });
+}
+
+// ---------------------------------------------------------------- Speicher (Zellraster NX x NX, Mitte = Bildmitte)
+const NX = 128, HALB = NX / 2, N = NX * NX;
+const soll = new Uint8Array(N), bit = new Uint8Array(N);          // Soll-Inhalt, gewählter Zustand
+const mag = new Float32Array(N), neig = new Float32Array(N), nv = new Float32Array(N), regt = new Float32Array(N);
+const zTex = new Float32Array(N * 4), lTex = new Float32Array(NX * 4 * 4 * 2);
+const zufall = i => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+for (let i = 0; i < N; i++) { zTex[i * 4 + 2] = zufall(i); }
+// Leitungen: je X-, Y- und Leseleitung ein Stromfenster [ende, kopf] entlang der Leitung und die Stromstärke
+const leitung = () => Array.from({ length: NX * 2 }, () => ({ kopf: -1e3, ende: -1e3, i: 0, an: 0 }));
+const LX = leitung(), LY = leitung(), lese = new Float32Array(NX * 4);
+let S, zwei = false, zeilen = [0, 0], spalten = [0, 0];
+
+function belege(z) {
+    zwei = z; const hx = 17, hy = z ? 21 : 23; S = satz(z, .18, z ? .15 : .14, hx);
+    const a = deckung(S, NX, NX, HALB - Math.round(S.b * hx / 2), HALB - Math.round(S.h * hy / 2), hx, hy);
+    for (let y = 0; y < NX; y++) for (let x = 0; x < NX; x++) soll[(NX - 1 - y) * NX + x] = a[y * NX + x] > .5 ? 1 : 0;
+    zeilen = [Math.floor(HALB - S.h * hy / 2) - 1, Math.ceil(HALB + S.h * hy / 2) + 1];
+    spalten = [Math.floor(HALB - S.b * hx / 2) - 1, Math.ceil(HALB + S.b * hx / 2) + 1];
+    return { b: S.b * hx, h: S.h * hy };
+}
+const setze = (k, b) => { if (bit[k] !== b) { bit[k] = b; regt[k] = 1; const x = k % NX, y = k / NX | 0; const d = (x + y) & 1 ? x - y + NX : x + y + NX * 2; lese[klemm(d, 0, NX * 4 - 1)] = 1; } };
+function strom(L, i, wann, dauer = 0) { if (i < 0 || i >= NX) return; const l = L[i]; if (l.an <= 0 && l.kopf > NX || l.kopf < -100) { l.kopf = -4; l.ende = -4; } l.an = Math.max(l.an, dauer || .12); }
+
+// ---------------------------------------------------------------- Bedienung
+const finger = new Map(); let wellen = [], ruhezeit = 9, schreib = null, atem = 2.5;
+let bild82 = null;                                                 // Projektion, gesetzt in groesse()
+function zelleAn(x, y) {
+    const r = bild82.strahl(x, y), t = (.45 - r.o[2]) / r.d[2]; return [r.o[0] + r.d[0] * t + HALB, r.o[1] + r.d[1] * t + HALB];
+}
+const FELD = 2;                                                    // ein Zugriff spricht die 21 Kerne rund um die Kreuzung an
+function zugriff(f, x, y) {
+    const i = Math.floor(x), j = Math.floor(y); f.i = i; f.j = j; ruhezeit = 0; schreib = null;
+    const neu = new Set();
+    for (let b = -FELD; b <= FELD; b++) for (let a = -FELD; a <= FELD; a++) {
+        if (a * a + b * b > FELD * FELD + 1) continue;
+        const X = i + a, Y = j + b; if (X < 0 || Y < 0 || X >= NX || Y >= NX) continue;
+        const k = Y * NX + X; neu.add(k); if (!f.war.has(k)) setze(k, bit[k] ^ 1);
+    }
+    f.war = neu;
+}
+function zeig(id, x, y, art) {
+    if (art === 'ende') { finger.delete(id); return; }
+    const [cx, cy] = zelleAn(x, y); let f = finger.get(id);
+    if (art === 'gross') { wellen.push({ x: Math.floor(cx), y: Math.floor(cy), r: 0, v: 16 }); ruhezeit = 0; schreib = null; return; }
+    if (!f) { f = { x: cx, y: cy, war: new Set(), i: 0, j: 0 }; finger.set(id, f); }
+    const n = Math.max(1, Math.ceil(Math.hypot(cx - f.x, cy - f.y)));
+    for (let q = 1; q <= n; q++) zugriff(f, f.x + (cx - f.x) * q / n, f.y + (cy - f.y) * q / n);
+    f.x = cx; f.y = cy;
+}
+
+// ---------------------------------------------------------------- Physik eines Zeitschritts
+function schritt(dt) {
+    let lebt = ruhezeit < 1.3; ruhezeit += dt;
+    if (ruhezeit < .5) for (const f of finger.values()) for (let a = -1; a <= 1; a++) { strom(LX, f.j + a, 0); strom(LY, f.i + a, 0); }
+    // Welle: von der Kreuzung aus wird Leitung um Leitung zugeschaltet, das Bild kehrt sich um
+    for (const w of wellen) {
+        const r0 = Math.floor(w.r); w.r += w.v * dt; w.v = Math.min(w.v + 80 * dt, 100); const r1 = Math.floor(w.r); lebt = true; ruhezeit = 0;
+        for (let r = r0; r < r1; r++) {
+            for (const s of [-r, r]) { strom(LX, w.y + s, 0, .1); strom(LY, w.x + s, 0, .1); }
+            for (let a = -r; a <= r; a++) for (const [X, Y] of (!r ? [[w.x, w.y]] : Math.abs(a) === r ? [[w.x + a, w.y - r], [w.x + a, w.y + r]] : [[w.x + a, w.y - r], [w.x + a, w.y + r], [w.x - r, w.y + a], [w.x + r, w.y + a]])) {
+                if (X >= 0 && Y >= 0 && X < NX && Y < NX) setze(Y * NX + X, bit[Y * NX + X] ^ 1);
+            }
+        }
+    }
+    wellen = wellen.filter(w => w.r < NX * .8);
+    // Auffrischen: Zeile lesen (löscht sie), dann zurückschreiben
+    if (!schreib && ruhezeit > 1.15) {
+        let n = 0; for (let y = 0; y < NX; y++) for (let x = 0; x < NX; x++) if (bit[y * NX + x] !== soll[y * NX + x]) { n++; break; }
+        if (n) schreib = { y: NX - 1, x: -1, tempo: NX * n / klemm(n * .042, .5, 3.4) };
+    }
+    if (schreib) {
+        lebt = true; let weg = dt * schreib.tempo;
+        while (weg > 1e-3 && schreib) {
+            const y = schreib.y; let falsch = false;
+            if (schreib.x < 0) { for (let x = 0; x < NX; x++) if (bit[y * NX + x] !== soll[y * NX + x]) { falsch = true; break; }
+                if (!falsch) { if (--schreib.y < 0) schreib = null; weg -= 3; continue; }
+                strom(LX, y, 0, .05); schreib.x = 0; }
+            const bis = Math.min(NX, schreib.x + weg); weg -= bis - schreib.x;
+            for (let x = Math.floor(schreib.x); x < bis; x++) { const k = y * NX + x; if (bit[k] !== soll[k]) { setze(k, soll[k]); if (soll[k]) strom(LY, x, 0, .04); } }
+            schreib.x = bis; if (bis >= NX) { schreib.x = -1; if (--schreib.y < 0) schreib = null; }
+        }
+    } else if (ruhezeit > 1 && !wellen.length && !WENIG && !RUHE && (atem -= dt) < 0) {   // Ruhepuls: ab und zu wird eine Zeile aufgefrischt
+        atem = 1.6 + Math.random() * 3.4; const u = Math.random();
+        strom(LX, zeilen[0] + Math.floor(u * (zeilen[1] - zeilen[0])), 0, .16);
+        if (Math.random() < .6) strom(LY, spalten[0] + Math.floor(Math.random() * (spalten[1] - spalten[0])), 0, .16);
+    }
+    for (const L of [LX, LY]) for (let i = 0; i < NX; i++) {
+        const l = L[i]; if (l.kopf > NX + 60 && l.an <= 0 && l.ende > NX) continue;
+        if (l.kopf < -100) continue;
+        l.kopf += 230 * dt; if (l.an > 0) l.an -= dt; else l.ende += 230 * dt; l.kopf = Math.min(l.kopf, NX + 61);
+        lebt = true;
+    }
+    for (let i = 0; i < lese.length; i++) if (lese[i] > 0) { lese[i] = lese[i] < .01 ? 0 : lese[i] * Math.exp(-dt * 11); lebt = true; }
+    // Kern: rechteckige Hysterese (kippt langsam an, dann schnell), der Ring folgt als gedämpftes Pendel
+    for (let k = 0; k < N; k++) {
+        const x = k % NX, y = k / NX | 0, z = bit[k] * 2 - 1;
+        const lx = LX[y], ly = LY[x], hx = x < lx.kopf && x > lx.ende ? 1 : 0, hy = NX - y < ly.kopf && NX - y > ly.ende ? 1 : 0;
+        if (regt[k] <= 0 && !hx && !hy) continue;
+        lebt = true;
+        let m = mag[k]; m += z * dt * 26 * (1.06 - m * m); mag[k] = m = klemm(m, -1, 1);
+        const ziel = m + (hx + hy) * .10 * (zufall(k + 7) > .5 ? 1 : -1);
+        nv[k] += (430 * (ziel - neig[k]) - 27 * nv[k]) * dt; neig[k] += nv[k] * dt;
+        if (Math.abs(m - z) < .001 && !hx && !hy && Math.abs(nv[k]) < .01 && Math.abs(neig[k] - m) < .004) { regt[k] -= dt * 4; if (regt[k] <= 0) neig[k] = m; } else regt[k] = 1;
+    }
+    return lebt;
+}
+function sofort() { for (let k = 0; k < N; k++) { bit[k] = soll[k]; mag[k] = neig[k] = soll[k] * 2 - 1; nv[k] = regt[k] = 0; } }
+
+// ---------------------------------------------------------------- Bild
+const FS = `
+uniform vec2 uB;uniform vec3 uO,uR,uU,uF;uniform float uRuhig,uTan,uFok,uBl,uNr,uFrisch;uniform sampler2D uZ,uL,uAlt;out vec4 aus;
+const float RA=.44,RI=.262,HD=.118,ZD=.65,OBEN=.90,GRUND=-.55;const int NX=${NX};
+vec4 zust(ivec2 c){c+=NX/2;if(c.x<0||c.y<0||c.x>=NX||c.y>=NX)return vec4(-1,-1,.5,0);return texelFetch(uZ,c,0);}
+vec4 leit(int r,int i){i+=NX/2;if(i<0||i>=NX)return vec4(-1e3,-1e3,0,0);return texelFetch(uL,ivec2(i,r),0);}
+float h1(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+struct Hit{float t;int mat;vec3 n;float lf;vec4 z;ivec2 c;};
+void achse(ivec2 c,vec4 z,out vec3 a,out vec3 v,out vec3 w,out vec3 m){
+    float gerade=((c.x+c.y)&1)==0?1.:-1.,ph=-1.5708+gerade*(.7854+(z.z-.5)*.13),ne=.13+.20*z.y+(fract(z.z*57.)-.5)*.07;
+    vec3 e=vec3(cos(ph),sin(ph),0);v=vec3(-e.y,e.x,0);a=e*cos(ne)+vec3(0,0,sin(ne));w=cross(a,v);
+    m=vec3(vec2(c)+.5,ZD)-w*(RI-.04)+vec3(fract(z.z*91.)-.5,fract(z.z*37.)-.5,0)*.05;}
+// Draht als Zylinder: Punkt p, Richtung d
+float draht(vec3 o,vec3 r,vec3 p,vec3 d,float ra,float t0,float t1){
+    vec3 q=o-p;q-=d*dot(q,d);vec3 s=r-d*dot(r,d);float A=dot(s,s),B=dot(q,s),C=dot(q,q)-ra*ra,D=B*B-A*C;
+    if(D<0.)return -1.;float t=(-B-sqrt(D))/A;return t>t0&&t<t1?t:-1.;}
+bool zelle(ivec2 c,vec3 o,vec3 r,float t0,float t1,bool nurSchatten,inout Hit h){
+    vec4 z=zust(c);vec3 a,v,w,m;achse(c,z,a,v,w,m);bool ja=false;
+    vec3 q=o-m;float ou=dot(q,a),ov=dot(q,v),ow=dot(q,w),ru=dot(r,a),rv=dot(r,v),rw=dot(r,w);
+    float A=rv*rv+rw*rw,B=ov*rv+ow*rw,C=ov*ov+ow*ow,D=B*B-A*(C-RA*RA);
+    if(D>0.){
+        D=sqrt(D);float ta=(-B-D)/A,tb=(-B+D)/A,iu=1./ru,ua=(-HD-ou)*iu,ub=(HD-ou)*iu,u0=min(ua,ub),u1=max(ua,ub);
+        float te=max(ta,u0),tf=min(tb,u1);
+        if(te<tf&&te<h.t&&tf>t0){
+            float rr=B*te*2.+A*te*te+C;
+            if(rr>RI*RI){if(te>t0){h.t=te;ja=true;if(!nurSchatten){vec3 p=q+r*te;float u=dot(p,a);vec3 rad=normalize(p-a*u);
+                    float ro=sqrt(rr);
+                    if(te==ta){float f=clamp((abs(u)-HD+.045)/.045,0.,1.);h.n=normalize(mix(rad,a*sign(u),f*f*.7));}
+                    else{float f=clamp((ro-RA+.05)/.05,0.,1.),g=clamp((RI+.045-ro)/.045,0.,1.);h.n=normalize(a*sign(u)+rad*(f*f*.9-g*g*.9));}
+                    h.lf=ro;h.mat=1;h.z=z;h.c=c;}}}
+            else{float E=B*B-A*(C-RI*RI);if(E>0.){float ti=(-B+sqrt(E))/A;if(ti<u1&&ti>t0&&ti<h.t){h.t=ti;ja=true;
+                    if(!nurSchatten){vec3 p=q+r*ti;float u=dot(p,a);h.n=-normalize(p-a*u);h.lf=0.;h.mat=1;h.z=z;h.c=c;}}}}
+        }}
+    if(nurSchatten&&ja)return true;
+    vec2 k=vec2(c)+.5;float g=((c.x+c.y)&1)==0?1.:-1.,t;
+    float wy=(h1(vec2(c.y,3))-.5)*.05,wx=(h1(vec2(c.x,9))-.5)*.05;
+    t=draht(o,r,vec3(0,k.y+wy,ZD),vec3(1,0,0),.043,t0,min(t1,h.t));if(t>0.){h.t=t;ja=true;if(!nurSchatten){vec3 p=o+r*t;h.n=vec3(0,p.y-k.y-wy,p.z-ZD)/.043;h.mat=2;h.lf=p.x;h.c=c;}}
+    t=draht(o,r,vec3(k.x+wx,0,ZD-.095),vec3(0,1,0),.043,t0,min(t1,h.t));if(t>0.){h.t=t;ja=true;if(!nurSchatten){vec3 p=o+r*t;h.n=vec3(p.x-k.x-wx,0,p.z-ZD+.095)/.043;h.mat=3;h.lf=p.y;h.c=c;}}
+    vec3 d=vec3(.70711,-.70711*g,0);
+    t=draht(o,r,vec3(k,ZD-.18),d,.034,t0,min(t1,h.t));if(t>0.){h.t=t;ja=true;if(!nurSchatten){vec3 p=o+r*t-vec3(k,ZD-.18);h.n=normalize(p-d*dot(p,d));h.mat=4;h.lf=dot(p,d);h.c=c;}}
+    return ja;}
+bool lauf(vec3 o,vec3 r,float tmax,bool schatten,inout Hit h){
+    float t0=max(0.,(OBEN-o.z)/r.z);if(r.z>0.){t0=0.;tmax=min(tmax,(OBEN-o.z)/r.z);}else tmax=min(tmax,(-.03-o.z)/r.z);
+    vec3 p=o+r*(t0+1e-4);ivec2 c=ivec2(floor(p.xy)),s=ivec2(sign(r.xy));vec2 inv=1./abs(r.xy+vec2(1e-7)),
+    tn=t0+mix(fract(p.xy),1.-fract(p.xy),step(0.,r.xy))*inv;float t=t0;
+    for(int i=0;i<9;i++){float te=min(tn.x,tn.y);if(zelle(c,o,r,max(t-.02,1e-3),te+.02,schatten,h)&&(schatten||h.t<=te+.02))return true;
+        t=te;if(t>tmax)break;if(tn.x<tn.y){tn.x+=inv.x;c.x+=s.x;}else{tn.y+=inv.y;c.y+=s.y;}}
+    return false;}
+const vec3 L0=normalize(vec3(-.34,.62,.80));
+// Studio: großes weiches Licht hinten oben, schwacher Aufheller von vorn, dunkler Raum
+vec3 raum(vec3 r,float ra){
+    vec3 tu=normalize(cross(vec3(0,1,0),L0)),tv=cross(L0,tu);float d=dot(r,L0);vec3 k=vec3(0);
+    if(d>.05){vec2 q=vec2(dot(r,tu),dot(r,tv))/d;float w=.06+ra*.8;vec2 b=smoothstep(vec2(.62,.40)+w,vec2(.62,.40)-w,abs(q));k+=vec3(1.,.955,.89)*5.2*b.x*b.y/(1.+ra*2.);}
+    k+=vec3(.55,.62,.72)*.55*smoothstep(-.2,1.,dot(r,normalize(vec3(.5,-.75,.55))));
+    k+=mix(vec3(.05,.035,.025),vec3(.16,.155,.15),smoothstep(-.3,.9,r.z));return k;}
+float ggx(float nh,float a){float d=nh*nh*(a*a-1.)+1.;return a*a/(3.1416*d*d);}
+void main(){
+    vec2 px=gl_FragCoord.xy;float g=h1(px*.7311+3.1);vec4 z=fract(vec4(g,h1(px.yx*.913+7.7),h1(px*.377+1.3),h1(px.yx*.551+9.1))+uNr*vec4(.7548777,.5698403,.8191725,.6710436));
+    vec2 jit=fract(uNr*vec2(.7548777,.5698403)+.5);
+    vec2 q=((px-.5+jit)*2.-uB)/uB.y*uTan;vec3 zi=uF+uR*q.x+uU*q.y,ziel=zi*uFok;
+    float w=z.x*6.28318,rr=sqrt(z.y)*uBl;vec3 li=(uR*cos(w)+uU*sin(w))*rr,o=uO+li,r=normalize(ziel-li);
+    Hit h;h.t=1e9;h.mat=0;
+    bool ja=lauf(o,r,1e9,false,h);float tg=(GRUND-o.z)/r.z;if(!ja){h.t=tg;h.n=vec3(0,0,1);h.mat=0;}
+    vec3 p=o+r*h.t,n=h.n,col;
+    vec3 tu=normalize(cross(vec3(0,1,0),L0)),tv=cross(L0,tu),L=normalize(L0+tu*(z.z-.5)*1.1+tv*(z.w-.5)*.75);
+    Hit s;s.t=1e9;float vis=dot(n,L)>0.&&!lauf(p+n*.004,L,9.,true,s)?1.:0.;
+    vec2 lk=(p.xy-vec2(-12.,7.))*vec2(1.,1.25);float fall=.12+1.05/(1.+dot(lk,lk)*.00115);
+    vec3 Lc=vec3(1.,.955,.89)*3.1*fall,H=normalize(L-r),R=reflect(r,n);float nl=max(dot(n,L),0.),nv=max(-dot(n,r),.03),nh=max(dot(n,H),0.),fr=pow(1.-nv,5.);
+    float ao=mix(.30,1.,smoothstep(-.35,.85,p.z));
+    if(h.mat==0){
+        float k=h1(floor(p.xy*22.))*.5+h1(floor(p.xy*7.))*.5;vec3 al=vec3(.034,.027,.023)*(.9+.2*k);
+        col=al*(Lc*nl*vis+vec3(.30,.30,.31)*.5*fall);
+    }else if(h.mat==1){
+        float m=h.z.x*.5+.5,e=fract(h.z.z*13.);
+        float korn=h1(floor(p.xy*70.)+floor(p.z*70.));
+        vec3 al=mix(vec3(.026,.027,.030),vec3(.34,.315,.28),m)*(.86+.28*e)*(.94+.12*korn);
+        vec3 f0=mix(vec3(.05,.052,.056),vec3(.62,.565,.49),m);float ra=mix(.42,.27,m);
+        vec3 F=f0+(1.-f0)*fr*.5;
+        col=al*(Lc*nl*vis*.75+vec3(.34,.34,.36)*(.35+.65*max(n.z,0.))*ao*fall);
+        col+=F*Lc*nl*vis*ggx(nh,ra*ra)*.22+F*raum(R,ra)*ao*.55*fall;
+    }else{
+        vec3 cu=h.mat==4?vec3(.90,.42,.26):vec3(.94,.50,.31);cu*=.88+.24*h1(vec2(h.mat==2?h.c.y:h.c.x,h.mat));
+        float ra=.42;vec3 F=cu+(1.-cu)*fr*.4;
+        col=cu*.10*Lc*nl*vis+F*Lc*nl*vis*ggx(nh,ra*ra)*.22+F*raum(R,ra)*mix(.25,1.,ao)*mix(.3,1.,vis)*fall*.33;
+        float I=0.;
+        if(h.mat==2){vec4 l=leit(0,h.c.y);float x=h.lf+float(NX/2);I=l.z*smoothstep(l.y-3.,l.y+3.,x)*smoothstep(l.x+.6,l.x-1.5,x);}
+        else if(h.mat==3){vec4 l=leit(1,h.c.x);float x=float(NX/2)-h.lf;I=l.z*smoothstep(l.y-3.,l.y+3.,x)*smoothstep(l.x+.6,l.x-1.5,x);}
+        else{ivec2 k=h.c+NX/2;int d=((k.x+k.y)&1)==1?k.x-k.y+NX:k.x+k.y+NX*2;d=clamp(d,0,NX*4-1);I=.8*texelFetch(uL,ivec2(d%NX,2+d/NX),0).x;}
+        col+=vec3(1.,.60,.34)*I*(.16+.80*nv*nv);
+    }
+    // Belichtung mitteln; wo sich etwas regt, zählt nur die jüngste Zeit
+    vec2 qq=(px*2.-uB)/uB.y*uTan;vec3 rm=normalize(uF+uR*qq.x+uU*qq.y),pm=uO+rm*(.45-uO.z)/rm.z;ivec2 cm=ivec2(floor(pm.xy));
+    float reg=zust(cm).w;vec4 a=leit(0,cm.y),b=leit(1,cm.x);float X=float(cm.x+NX/2),Y=float(NX/2-cm.y);
+    if(X<a.x+3.&&X>a.y-6.||Y<b.x+3.&&Y>b.y-6.)reg=1.;
+    float hell=max(col.r,max(col.g,col.b));col*=min(1.,(h.mat>1?1.1:2.4)/max(hell,1e-4));
+    vec4 alt=texelFetch(uAlt,ivec2(px),0);float n0=uFrisch>.5?0.:min(alt.a,mix(400.,uRuhig,reg));
+    aus=vec4(mix(alt.rgb,col,1./(n0+1.)),n0+1.);
+}`;
+const FERTIG = `uniform sampler2D uT;uniform vec2 uB;uniform float uNr;out vec4 aus;
+float h1(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+void main(){vec3 c=texelFetch(uT,ivec2(gl_FragCoord.xy),0).rgb;vec2 q=gl_FragCoord.xy/uB-.5;c*=1.-.55*smoothstep(.15,.95,dot(q,q)*2.);
+    c*=1.62;c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);c=pow(clamp(c,0.,1.),vec3(1./2.2));
+    aus=vec4(c+(h1(gl_FragCoord.xy+.5)+h1(gl_FragCoord.xy*1.7+9.)-1.)/255.,1);}`;
+let P1, P2, vao, tz, tl, ziel = [], nr = 0, frisch = true, B = 2, H = 2, kam, reif = 0;
+const REIF = PARAM.has('n') ? +PARAM.get('n') : MOMENT ? 64 : 200;
+const W = {
+    dichte: 1.5,
+    aufbau() {
+        if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('keine Gleitkomma-Ziele');
+        P1 = programm(VOLL, FS); P2 = programm(VOLL, FERTIG); vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+        tz = textur(NX, NX, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST); tl = textur(NX, 8, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST); ziel = [];
+    },
+    groesse(b, h) {
+        const z = b < h * .9; if (!S || z !== zwei) { this.mass = belege(z); if (RUHE || WENIG || S && Lauf.t > 0) sofort(); }
+        B = el.width; H = el.height;
+        for (const q of ziel) { gl.deleteTexture(q.t); gl.deleteFramebuffer(q.f); }
+        ziel = [0, 1].map(() => { const t = textur(B, H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.NEAREST), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); return { t, f }; });
+        // Kamera: von vorn oben, lange Brennweite; Abstand so, dass der Satz die Breite füllt
+        const e = z ? .94 : .77, tan = .15, f = b / h, rand = z ? .86 : .82;
+        const R = Math.max(this.mass.b / rand / (2 * tan * f), this.mass.h * Math.sin(e) / .74 / (2 * tan));
+        const ze = [0, z ? .4 : -.6, .45], c = Math.cos(e), s = Math.sin(e);
+        kam = { O: [ze[0], ze[1] - R * c, ze[2] + R * s], R: [1, 0, 0], U: [0, s, c], F: [0, c, -s], tan, R0: R };
+        bild82 = { strahl(x, y) { const u = (x * 2 / b - 1) * f * tan, v = (1 - y * 2 / h) * tan; return { o: kam.O, d: [0, 1, 2].map(i => kam.F[i] + kam.R[i] * u + kam.U[i] * v) }; } };
+        frisch = true; reif = 0;
+    },
+    schritt(dt) { let a = false; const n = Math.ceil(dt / .009); for (let i = 0; i < n; i++) a = schritt(dt / n) || a; if (a) reif = 0; return a || !WENIG && !RUHE; },
+    bild() {
+        if (reif >= REIF) return false;
+        for (let n = RUHE ? 14 : frisch ? 5 : 1; n-- && reif < REIF;) this.probe();
+        return reif < REIF;
+    },
+    probe() {
+        reif++; nr = (nr + 1) % 4096;
+        for (let k = 0; k < N; k++) { zTex[k * 4] = mag[k]; zTex[k * 4 + 1] = neig[k]; zTex[k * 4 + 3] = regt[k] > 0 ? 1 : 0; }
+        for (let i = 0; i < NX; i++) for (const [r, L] of [[0, LX], [1, LY]]) { const o = (r * NX + i) * 4; lTex[o] = L[i].kopf; lTex[o + 1] = L[i].ende; lTex[o + 2] = 1; }
+        for (let i = 0; i < NX * 4; i++) lTex[(NX * 2 + i) * 4] = lese[i];
+        // Unschärferaum der Tätigkeit: Nachbarn mitnehmen
+        for (let y = 1; y < NX - 1; y++) for (let x = 1; x < NX - 1; x++) { const k = y * NX + x; if (regt[k] <= 0 && (regt[k - 1] > 0 || regt[k + 1] > 0 || regt[k - NX] > 0 || regt[k + NX] > 0)) zTex[k * 4 + 3] = .8; }
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tz); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NX, NX, gl.RGBA, gl.FLOAT, zTex);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tl); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NX, 8, gl.RGBA, gl.FLOAT, lTex);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, ziel[0].t);
+        gl.viewport(0, 0, B, H); gl.bindFramebuffer(gl.FRAMEBUFFER, ziel[1].f); gl.useProgram(P1.p); const u = P1.u;
+        gl.uniform1i(u.uZ, 0); gl.uniform1i(u.uL, 1); gl.uniform1i(u.uAlt, 2); gl.uniform2f(u.uB, B, H);
+        gl.uniform3fv(u.uO, kam.O); gl.uniform3fv(u.uR, kam.R); gl.uniform3fv(u.uU, kam.U); gl.uniform3fv(u.uF, kam.F);
+        gl.uniform1f(u.uRuhig, MOMENT ? 400 : 6); gl.uniform1f(u.uTan, kam.tan); gl.uniform1f(u.uFok, kam.R0); gl.uniform1f(u.uBl, kam.R0 * (zwei ? .0095 : .0135)); gl.uniform1f(u.uNr, nr); gl.uniform1f(u.uFrisch, frisch ? 1 : 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3); frisch = false; ziel.reverse();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.useProgram(P2.p); gl.bindTexture(gl.TEXTURE_2D, ziel[0].t);
+        gl.uniform1i(P2.u.uT, 2); gl.uniform2f(P2.u.uB, B, H); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+    moment(m) {
+        const b = el.clientWidth, h = el.clientHeight, lauf = s => { for (let i = 0; i < s * 120; i++) schritt(1 / 120); };
+        if (m === 1) { for (let i = 0; i <= 50; i++) { const u = i / 50; zeig(1, b * (.10 + .55 * u), h * (.62 - .30 * u + .09 * Math.sin(u * 5)), 'zieh'); lauf(.012); } lauf(.05); }
+        if (m === 2) { zeig(1, b * .40, h * .52, 'gross'); lauf(zwei ? .42 : .62); }
+        if (m === 3) { zeig(1, b * .40, h * .52, 'gross'); let i = 0; while (i++ < 1200 && !(schreib && schreib.y < HALB + (zwei ? 6 : 1))) schritt(1 / 120); }
+    }
+};
+for (let k = 0; k < N; k++) { mag[k] = neig[k] = -1; }
+starte(W);
+if (!RUHE && !WENIG) { ruhezeit = 1.1; }                            // Auftakt: der Speicher ist leer und wird Zeile für Zeile beschrieben
+eingabe(zeig);
+</script>
+</body>
+</html>

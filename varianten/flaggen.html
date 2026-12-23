@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#b4c0c5">
+<title>DKMN</title>
+<style>
+    /* DKMN, Flaggen: DKMN als vier Signalflaggen im Wind; antippen nennt Name und Bedeutung.
+       Schrift: Gill Sans MT, sonst Gill Sans (iPhone, Mac), sonst Noto Sans / System. */
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body { min-height: 100vh; min-height: 100dvh; background: #b4c0c5; color: #fff; overflow: hidden;
+        font-family: 'Gill Sans MT', 'Gill Sans', 'Noto Sans', system-ui, sans-serif; position: relative; }
+    .weg { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .flagge { position: absolute; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 3px;
+        -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+    .flagge:focus-visible { outline: 3px solid #16323c; outline-offset: 12px; }
+    footer { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; align-items: flex-end;
+        gap: 20px; padding: 0 clamp(18px, 3.2vw, 46px) calc(clamp(14px, 2.6vh, 30px) + env(safe-area-inset-bottom)); }
+    .name { margin: 0; font-size: clamp(30px, 4.2vw, 56px); line-height: 1.05; }
+    .sinn { margin: 5px 0 0; font-size: clamp(16px, 1.5vw, 20px); line-height: 1.3; max-width: 34em; min-height: 2.6em; }
+    @media (min-width: 900px) { .sinn { min-height: 1.3em; } }
+    .rechts { flex: none; text-align: right; font-size: 15px; }
+    .ton { min-height: 44px; min-width: 76px; margin: 0 -10px 0 0; padding: 0 10px; border: 0; background: none; color: #fff; font: inherit;
+        font-size: 16px; text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; cursor: pointer; }
+    .ton:focus-visible { outline: 3px solid #fff; outline-offset: -2px; }
+    .rechts small { display: block; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1 class="weg" translate="no">DKMN</h1>
+<canvas id="bild" role="img" aria-label="Vier Signalflaggen wehen vor grauem Himmel über der See: D, K, M und N."></canvas>
+<main id="flaggen"></main>
+<footer>
+    <div aria-live="polite">
+        <p class="name" id="name" translate="no">DKMN</p>
+        <p class="sinn" id="sinn">Tipp eine Flagge an.</p>
+    </div>
+    <div class="rechts">
+        <button class="ton" id="ton" type="button">Ton aus</button>
+        <small></small>
+    </div>
+</footer>
+<script>
+(function () {
+    'use strict';
+    // Bedeutungen nach der Tabelle des WSA Nord-Ostsee-Kanal (Flaggenalphabet), Farbfelder nach den Zeichnungen
+    // ICS_Delta/Kilo/Mike/November.svg auf Wikimedia Commons, beides gelesen am 23.12.2026.
+    var GELB = '#f0c02c', BLAU = '#1d4690', WEISS = '#f4f5f2';
+    var d = 0.124;
+    function r(u0, v0, u1, v1) { return [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]; }
+    var karo = [];
+    for (var i = 0; i < 16; i++) {
+        var s = i % 4, z = Math.floor(i / 4);
+        if ((s + z) % 2 === 0) karo.push(r(s / 4, z / 4, (s + 1) / 4, (z + 1) / 4));
+    }
+    var F = [
+        { b: 'D', name: 'Delta', sinn: 'Halte dich frei von mir, ich manövriere unter Schwierigkeiten.', grund: GELB, farbe: BLAU, teile: [r(0, 0.2, 1, 0.8)] },
+        { b: 'K', name: 'Kilo', sinn: 'Ich möchte mit dir Verbindung aufnehmen.', grund: GELB, farbe: BLAU, teile: [r(0.5, 0, 1, 1)] },
+        { b: 'M', name: 'Mike', sinn: 'Ich liege gestoppt und mache keine Fahrt durchs Wasser.', grund: BLAU, farbe: WEISS,
+            teile: [[[0, 0], [d, 0], [1, 1 - d], [1, 1], [1 - d, 1], [0, d]], [[1, 0], [1, d], [d, 1], [0, 1], [0, 1 - d], [1 - d, 0]]] },
+        { b: 'N', name: 'November', sinn: 'Nein.', grund: WEISS, farbe: BLAU, teile: karo }
+    ];
+    var ruhig = matchMedia('(prefers-reduced-motion: reduce)');
+    var c = document.getElementById('bild'), g = c.getContext('2d');
+    var B = 0, H = 0, see = 0, spalten = 4, ton = true, gewaehlt = -1;
+    var main = document.getElementById('flaggen');
+    F.forEach(function (f, n) {
+        f.phase = 1.1 + n * 1.9; f.boe = 0;
+        var k = document.createElement('button');
+        k.type = 'button'; k.className = 'flagge'; k.setAttribute('aria-label', 'Flagge ' + f.b);
+        k.addEventListener('click', function () { zeige(n); });
+        main.appendChild(k); f.knopf = k;
+    });
+
+    function zeige(n) {
+        var f = F[n]; gewaehlt = n; f.boe = 1;
+        document.getElementById('name').textContent = f.name;
+        document.getElementById('sinn').textContent = f.sinn;
+        if (ton && 'speechSynthesis' in window) {
+            speechSynthesis.cancel();
+            var w = new SpeechSynthesisUtterance(f.name); w.lang = 'de-DE'; w.rate = 0.9; speechSynthesis.speak(w);
+        }
+        if (ruhig.matches) male();
+    }
+    document.getElementById('ton').addEventListener('click', function () {
+        ton = !ton; this.textContent = ton ? 'Ton aus' : 'Ton an';
+        if (!ton && 'speechSynthesis' in window) speechSynthesis.cancel();
+    });
+    
+    addEventListener('keydown', function (e) {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        var n = 'dkmn'.indexOf(e.key.toLowerCase());
+        if (e.key.length === 1 && n >= 0) { F[n].knopf.focus(); zeige(n); }
+    });
+
+    function ordne() {
+        B = innerWidth; H = document.body.clientHeight;
+        var p = Math.min(devicePixelRatio || 1, 2);
+        c.width = Math.round(B * p); c.height = Math.round(H * p); g.setTransform(p, 0, 0, p, 0, 0);
+        see = Math.min(190, Math.max(H * 0.19, B < 600 ? 138 : 150));
+        var frei = H - see, v = B / H;
+        spalten = v > 1.15 ? 4 : v > 0.6 ? 2 : 1;
+        var zeilen = 4 / spalten, verh = spalten === 4 ? 1.08 : 1.22;
+        var luftY = spalten === 1 ? 14 : 44, oben = spalten === 1 ? 22 : 46;
+        var fh = (frei - oben - luftY * (zeilen - 1) - (spalten === 1 ? 20 : 34)) / zeilen;
+        var platz = B * (spalten === 1 ? 0.62 : 0.93) / spalten;
+        var fw = Math.min(platz * (spalten === 1 ? 1 : 0.92), fh * verh); fh = Math.min(fh, fw / verh);
+        var schritt = spalten === 1 ? 0 : Math.min(platz * 1.01, fw * 1.2);
+        var links = spalten === 1 ? (B - fw) / 2 : (B - schritt * (spalten - 1) - fw) / 2;
+        var block = fh * zeilen + luftY * (zeilen - 1);
+        var start = Math.max(oben, (frei - block) * (spalten === 4 ? 0.58 : 0.5));
+        F.forEach(function (f, n) {
+            f.w = fw; f.h = fh;
+            f.x = links + (n % spalten) * schritt;
+            f.y = start + Math.floor(n / spalten) * (fh + luftY);
+            if (spalten === 4) f.y += [-0.13, 0.05, -0.05, 0.13][n] * Math.min(fh, frei - fh) * 0.9;
+            f.knopf.style.cssText = 'left:' + f.x + 'px;top:' + f.y + 'px;width:' + fw + 'px;height:' + fh + 'px';
+        });
+        male();
+    }
+
+    var FALTEN = 1.3, SCHRAEG = 0.22, P2 = Math.PI * 2;
+    function phase(f, u, v) { return P2 * (FALTEN * u + SCHRAEG * v) - f.phase; }
+    function punkt(f, u, v) {
+        var st = 1 + f.boe * 0.8, a = f.h * 0.045 * st * Math.pow(u, 0.75), p = phase(f, u, v);
+        return [f.x + f.w * (u * (0.985 - 0.02 * f.boe) - 0.012 * u * v) + a * 0.42 * Math.cos(p + v * 1.6),
+            f.y + f.h * (v + 0.035 * u * u * (1 - f.boe)) + a * Math.sin(p) + a * 0.35 * Math.sin(p * 0.53 + 1.3 * v)];
+    }
+    function flaeche(f, ecken, farbe) {
+        g.beginPath();
+        for (var i = 0; i < ecken.length; i++) {
+            var a = ecken[i], b = ecken[(i + 1) % ecken.length];
+            var n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) * 26));
+            for (var k = 0; k < n; k++) {
+                var q = punkt(f, a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n);
+                if (i || k) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]);
+            }
+        }
+        g.closePath(); g.fillStyle = farbe; g.fill();
+    }
+    // Falten: flache Schattenstreifen, die genau der Welle des Tuchs folgen
+    function falten(f, mitte, halb, farbe, art) {
+        g.globalCompositeOperation = art || 'source-over';
+        var k0 = Math.floor((-f.phase - mitte) / P2) - 1, k1 = Math.ceil((P2 * (FALTEN + SCHRAEG) - f.phase - mitte) / P2) + 1;
+        for (var k = k0; k <= k1; k++) {
+            var l = [], re = [];
+            for (var j = 0; j <= 16; j++) {
+                var v = j / 16, um = (mitte + k * P2 + f.phase - P2 * SCHRAEG * v) / (P2 * FALTEN);
+                var br = halb / (P2 * FALTEN) * Math.min(1, Math.max(0, um * 1.7 + 0.12)) * (0.72 + 0.28 * Math.cos((v - 0.4) * 2.4 + k));
+                l.push([Math.min(1, Math.max(0, um - br)), v]); re.push([Math.min(1, Math.max(0, um + br)), v]);
+            }
+            if (l.every(function (q, n) { return q[0] === re[n][0]; })) continue;
+            g.beginPath();
+            l.concat(re.reverse()).forEach(function (q, n) { var m = punkt(f, q[0], q[1]); if (n) g.lineTo(m[0], m[1]); else g.moveTo(m[0], m[1]); });
+            g.closePath(); g.fillStyle = farbe; g.fill();
+        }
+    }
+    function himmel() {
+        g.fillStyle = '#b4c0c5'; g.fillRect(0, 0, B, H);
+        var hz = H - see;
+        [['#bdc8cc', 0.10, 0.24, 0.05, 0.3], ['#c6cfd2', 0.36, 0.17, 0.07, 1.9], ['#cfd7d8', 0.66, 0.36, 0.045, 3.4]].forEach(function (w) {
+            g.fillStyle = w[0]; g.beginPath(); g.moveTo(0, hz * (w[1] + w[2]));
+            for (var x = 0; x <= B + 12; x += 12) g.lineTo(x, hz * (w[1] + w[3] * 0.8 * Math.sin(x / B * 4.2 + w[4]) + w[3] * 0.4 * Math.sin(x / B * 11 + w[4] * 2)));
+            if (w[1] > 0.6) { g.lineTo(B, hz); g.lineTo(0, hz); }
+            else for (x = B; x >= 0; x -= 12) g.lineTo(x, hz * (w[1] + w[2] + w[3] * Math.sin(x / B * 3.1 + w[4] + 2)));
+            g.closePath(); g.fill();
+        });
+    }
+    var zeit = 0;
+    function wasser() {
+        var hz = H - see;
+        [['#7f949b', 0, 0, 0], ['#5f7780', 0.1, 2.2, 0.35], ['#48616b', 0.27, 4, 0.55]].forEach(function (w, n) {
+            g.fillStyle = w[0]; g.beginPath(); g.moveTo(0, H);
+            for (var x = 0; x <= B + 8; x += 8) {
+                g.lineTo(x, hz + see * w[1] + w[2] * (Math.sin(x / (38 + 30 * n) + zeit * w[3]) + 0.5 * Math.sin(x / (17 + 11 * n) - zeit * w[3] * 1.4)));
+            }
+            g.lineTo(B, H); g.closePath(); g.fill();
+        });
+    }
+    function male() {
+        himmel(); wasser();
+        // Leinen
+        g.strokeStyle = '#33464d'; g.lineWidth = Math.max(1.6, F[0].w / 130); g.lineCap = 'round';
+        for (var s = 0; s < spalten; s++) {
+            var x = F[s].x - F[s].w * 0.045; g.beginPath(); g.moveTo(x, -4); g.lineTo(x, H - see * 0.86); g.stroke();
+        }
+        F.forEach(function (f) {
+            var x = f.x - f.w * 0.045, o = punkt(f, 0, 0), n = punkt(f, 0, 1);
+            g.beginPath(); g.moveTo(x, f.y - f.h * 0.035); g.lineTo(o[0] + 1, o[1] + 2); g.moveTo(x, f.y + f.h * 1.035); g.lineTo(n[0] + 1, n[1] - 2); g.stroke();
+            flaeche(f, r(0, 0, 1, 1), f.grund);
+            f.teile.forEach(function (t) { flaeche(f, t, f.farbe); });
+            falten(f, Math.PI * 0.5, 1.15, 'rgba(255,255,255,.13)');
+            falten(f, -Math.PI * 0.5, 1.3, '#dadadb', 'multiply');
+            falten(f, -Math.PI * 0.42, 0.55, '#cfd0d3', 'multiply');
+            g.globalCompositeOperation = 'source-over';
+            // Liek: das weisse Band, mit dem die Flagge an der Leine haengt
+            flaeche(f, r(-0.004, 0, 0.028, 1), '#dfe3e1');
+        });
+    }
+    var letzte = 0, laeuft = 0;
+    function lauf(t) {
+        laeuft = requestAnimationFrame(lauf);
+        var dt = Math.min(0.05, (t - letzte) / 1000 || 0); letzte = t; zeit += dt;
+        F.forEach(function (f, n) {
+            f.phase += dt * (2.3 + 0.35 * Math.sin(zeit * 0.31 + n * 1.7) + f.boe * 5.5);
+            f.boe *= Math.exp(-dt * 0.75);
+        });
+        male();
+    }
+    function schalte() {
+        cancelAnimationFrame(laeuft); laeuft = 0;
+        if (!document.hidden && !ruhig.matches) { letzte = performance.now(); laeuft = requestAnimationFrame(lauf); }
+    }
+    document.addEventListener('visibilitychange', schalte);
+    if (ruhig.addEventListener) ruhig.addEventListener('change', schalte);
+    addEventListener('resize', ordne);
+    var zu = /[?&]zustand=(\d)/.exec(location.search);
+    if (zu) { ton = false; zeige(Math.min(3, zu[1] - 1)); ton = true; }
+    ordne(); schalte();
+})();
+</script>
+</body>
+</html>

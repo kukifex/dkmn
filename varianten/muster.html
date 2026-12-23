@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f3f4f3">
+<title>DKMN</title>
+<style>
+    /* DKMN, Muster: jeder Besuch zieht ein neues Stoffmuster aus den Teilen von D, K, M und N; die Webkante traegt Nummer und Knoepfe.
+       Schrift: Century Gothic, sonst Avenir Next / Futura (iPhone, Mac), sonst System. */
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body { display: flex; min-height: 100vh; min-height: 100dvh; height: 100dvh; background: #f3f4f3; color: #20242a;
+        font: 16px/1.35 'Century Gothic', 'Avenir Next', Futura, 'Noto Sans', system-ui, sans-serif; overflow: hidden; }
+    .weg { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    main { position: relative; flex: 1; min-width: 0; min-height: 0; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .kante { flex: none; width: 248px; padding: 26px 26px 20px 30px; display: flex; flex-direction: column; position: relative; background: #f3f4f3; }
+    /* Fransen der Webkante */
+    .kante::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 9px;
+        background: repeating-linear-gradient(to bottom, #c9ccca 0 1px, transparent 1px 4px); }
+    .marke { margin: 0; font-size: 50px; line-height: 1; letter-spacing: .01em; }
+    .nummer { display: flex; align-items: baseline; margin-top: 22px; font-size: 21px; }
+    .nummer input { width: 4.2em; min-height: 44px; margin-left: 4px; padding: 0 6px; border: 0; border-bottom: 1px solid #6d747b; border-radius: 0;
+        background: none; color: inherit; font: inherit; }
+    .punkte { margin: 18px 0 0 -6px; padding: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 48px; border: 0; background: none; color: #20242a;
+        font: inherit; font-size: 15px; cursor: pointer; touch-action: manipulation; }
+    .punkte span { display: flex; }
+    .punkte i { width: 26px; height: 26px; margin-right: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(20,24,30,.22); }
+    .tun { margin-top: 24px; display: grid; gap: 10px; }
+    .tun button { min-height: 48px; padding: 0 16px; border: 1px solid #20242a; border-radius: 0; background: none; color: #20242a; font: inherit;
+        text-align: left; cursor: pointer; touch-action: manipulation; }
+    .tun button:first-child { background: #20242a; color: #fff; }
+    :focus-visible { outline: 3px solid #1c5fd0; outline-offset: 3px; }
+    .fuss { margin: auto 0 0; font-size: 14px; color: #50565d; }
+    @media (max-width: 899px) and (max-aspect-ratio: 6/5) {
+        body { flex-direction: column; }
+        .kante { width: auto; padding: 21px 20px calc(14px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 16px; }
+        .kante::before { right: 0; bottom: auto; width: auto; height: 9px; background: repeating-linear-gradient(to right, #c9ccca 0 1px, transparent 1px 4px); }
+        .marke { font-size: 38px; }
+        .nummer { margin: 0; font-size: 18px; justify-self: end; }
+        .punkte { grid-column: 1 / -1; margin: 8px 0 0 -6px; justify-self: start; }
+        .tun { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; margin-top: 8px; }
+        .tun button { padding: 0 10px; text-align: center; font-size: 15px; }
+        .fuss { grid-column: 1 / -1; margin-top: 10px; }
+    }
+    @media (max-height: 560px) and (min-aspect-ratio: 6/5) { .kante { padding: 14px 20px 10px 26px; } .marke { font-size: 34px; } .nummer, .punkte, .tun { margin-top: 6px; } }
+</style>
+</head>
+<body>
+<main><canvas id="stoff" role="img" aria-label="Muster"></canvas></main>
+<div class="kante">
+    <h1 class="marke" translate="no">DKMN</h1>
+    <label class="nummer">Muster <input id="nr" inputmode="numeric" autocomplete="off" maxlength="4" pattern="[0-9]*"></label>
+    <button class="punkte" id="farbe" type="button"><span id="tupfen"></span>Andere Farben</button>
+    <div class="tun">
+        <button id="neu" type="button">Neues Muster</button>
+        <button id="bild" type="button">Als Bild speichern</button>
+    </div>
+    <p class="fuss"></p>
+</div>
+<script>
+(function () {
+    'use strict';
+    // Farben je Palette: 0 Grund, 1 Hauptfarbe, 2 zweite Flaeche, 3 Akzent
+    var PALETTEN = [
+        ['#d3e0e6', '#1f3a6e', '#8fb0c6', '#cf4a30'], ['#1f4f40', '#cfdcb4', '#3f7a5e', '#e0a92f'],
+        ['#ecdcdd', '#4a2447', '#d99aa0', '#d8a02c'], ['#dcdeda', '#125b63', '#8fb5b0', '#e8694c'],
+        ['#f1f2f0', '#23262b', '#b9bdbd', '#cf3527'], ['#2447a0', '#eef1f3', '#7fa9dc', '#f0c338'],
+        ['#f0c3bb', '#5c2f2a', '#fbeeea', '#5f8a68'], ['#dfd9e8', '#5d6330', '#b7a3cd', '#e07a2c'],
+        ['#1c2f49', '#f2ab90', '#2b7f7d', '#e9efec'], ['#c3dae0', '#7a1f3b', '#f4f6f5', '#e58a3a']
+    ];
+    var ECKEN = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    // Teile der vier Buchstaben, je in einem Feld 1 x 1, Ecke oben links; gedreht wird spaeter
+    var TEIL = {
+        bogen: 'M0 0H1A1 1 0 0 1 0 1Z',                                   // Viertel des D
+        ring: 'M1 0A1 1 0 0 1 0 1V.5A.5 .5 0 0 0 .5 0Z',                    // Rand des D
+        bauch: 'M0 0A.5 .5 0 0 1 0 1Z',                                    // Bauch des D
+        keil: 'M0 0H1L0 1Z',                                               // Winkel des K und M
+        spitze: 'M0 0L.5 .5L0 1Z',                                         // Kerbe des M
+        schraege: 'M.75 0H1V.25L.25 1H0V.75Z',                             // Schraege des N
+        balken: 'M0 0H.5V1H0Z'                                             // Stamm
+    };
+    var RUND = ['bogen', 'bogen', 'ring', 'ring', 'bauch'], GERADE = ['keil', 'spitze', 'schraege', 'balken'];
+    var ZEICHEN = {
+        D: 'M0 0H.5A.5 .5 0 0 1 .5 1H0Z',
+        K: 'M0 0H.36V.34L.66 0H1V.06L.62 .5L1 .94V1H.66L.36 .66V1H0Z',
+        M: 'M0 0H.27L.5 .38L.73 0H1V1H.7V.56L.5 .88L.3 .56V1H0Z',
+        N: 'M0 0H.32L.68 .54V0H1V1H.68L.32 .46V1H0Z'
+    };
+    function zufall(a) {
+        return function () { a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a);
+            t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    }
+    // Drehung um die Mitte eines Feldes, k Vierteldrehungen
+    var DREH = [[1, 0, 0, 1, 0, 0], [0, 1, -1, 0, 1, 0], [-1, 0, 0, -1, 1, 1], [0, -1, 1, 0, 0, 1]];
+    function mal(m, n) { // erst n, dann m
+        return [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+            m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    }
+
+    function entwirf(nr) {
+        var z = zufall(nr * 7919 + 13); z(); z();
+        function w(l) { return l[Math.floor(z() * l.length)]; }
+        var o = [], n, x, y, art = w(['spiegel', 'spiegel', 'stern', 'stern', 'dreh', 'dreh', 'versatz', 'buchstaben']);
+        var palette = Math.floor(z() * PALETTEN.length);
+        function setze(bx, by, m, f) { o.push({ q: 1, x: bx, y: by, m: m, f: f }); }
+
+        if (art === 'buchstaben') {
+            var folge = w([1, 3, 2]), tausch = z() < 0.5, bunt = z() < 0.6;
+            n = 4;
+            for (y = 0; y < 4; y++) for (x = 0; x < 4; x++) {
+                var b = (x + (folge === 2 ? (y % 2) * 2 : y * folge)) % 4, feld = (x + y) % 2 === 0;
+                var gr = tausch ? (feld ? 0 : 1) : 0;
+                if (gr === 0 && bunt && b === 2) gr = 2;
+                o.push({ x: x, y: y, m: [1, 0, 0, 1, x, y], d: 'M0 0H1V1H0Z', f: gr });
+                var vf = gr === 1 ? 0 : (b === 0 && bunt ? 3 : 1);
+                o.push({ x: x, y: y, m: [0.8, 0, 0, 0.8, x + 0.1, y + 0.1], d: ZEICHEN['DKMN'[b]], f: vf });
+            }
+            return { art: art, n: n, o: o, palette: palette, mass: 1.5 };
+        }
+
+        // Ein Viertel aus k x k Feldern: hoechstens drei verschiedene Teile, der Akzent genau einmal
+        var k = art === 'versatz' || art === 'dreh' ? 2 : w([2, 2, 3]), viertel, versuch = 0;
+        var satz = [w(RUND), w(GERADE.slice(0, 3)), w(RUND.concat(GERADE))];
+        var schach = z() < 0.45, akzent = Math.floor(z() * k * k);
+        if (art === 'stern' && akzent % k < Math.floor(akzent / k)) akzent = akzent % k * k + Math.floor(akzent / k); // liegt sonst in der gespiegelten Haelfte
+        do {
+            viertel = [];
+            for (y = 0; y < k; y++) for (x = 0; x < k; x++) {
+                var i = y * k + x, t = satz[Math.floor(z() * 3)], dreh = Math.floor(z() * 4);
+                var grund = schach && (x + y) % 2 ? 2 : 0;
+                if (!schach && z() < 0.18) grund = 1;
+                var farbe = grund === 1 ? (z() < 0.5 ? 0 : 2) : 1;
+                if (i === akzent) farbe = 3;
+                viertel.push({ x: x, y: y, t: t, dreh: dreh, g: grund, f: farbe });
+            }
+        } while (!gut(viertel) && ++versuch < 60);
+        if (art === 'stern') { // an der Diagonale gespiegelt, damit grosse Sterne und Rosetten entstehen
+            viertel.forEach(function (v) { if (v.x < v.y) { var u = viertel[v.x * k + v.y]; v.t = u.t; v.g = u.g; v.f = u.f; v.spiegel = u; } });
+        }
+        // Regeln fuer ein gutes Viertel: Rundes und Schraeges kommen beide vor, Balken und Halbkreise nur sparsam
+        function gut(l) {
+            function zahl(namen) { return l.filter(function (v) { return namen.indexOf(v.t) >= 0; }).length; }
+            return zahl(['bogen', 'ring']) + zahl(['bauch']) > 0 && zahl(['keil', 'spitze', 'schraege']) > 0 &&
+                zahl(['balken']) <= k - 1 && zahl(['bauch']) <= k - 1 && zahl(['spitze']) <= k;
+        }
+        function feld(v, M) {
+            var ort = [1, 0, 0, 1, v.x, v.y], m = mal(M, ort), mitte = mal(M, [1, 0, 0, 1, v.x + 0.5, v.y + 0.5]);
+            o.push({ x: Math.floor(mitte[4]), y: Math.floor(mitte[5]), m: m, d: 'M0 0H1V1H0Z', f: v.g });
+            var lage;
+            if (v.spiegel) { var u = v.spiegel; lage = mal(mal([0, 1, 1, 0, 0, 0], [1, 0, 0, 1, u.x, u.y]), DREH[u.dreh]); }
+            else lage = mal(ort, DREH[v.dreh]);
+            o.push({ x: Math.floor(mitte[4]), y: Math.floor(mitte[5]), m: mal(M, lage), d: TEIL[v.t], f: v.f });
+        }
+        var s = 2 * k, bilder;
+        if (art === 'dreh') bilder = [[1, 0, 0, 1, 0, 0], [0, 1, -1, 0, s, 0], [-1, 0, 0, -1, s, s], [0, -1, 1, 0, 0, s]];
+        else if (art === 'versatz') bilder = [[1, 0, 0, 1, 0, 0], [1, 0, 0, 1, 0, k], [-1, 0, 0, 1, s, k / 2], [-1, 0, 0, 1, s, k / 2 + k], [-1, 0, 0, 1, s, k / 2 - k]];
+        else bilder = [[1, 0, 0, 1, 0, 0], [-1, 0, 0, 1, s, 0], [1, 0, 0, -1, 0, s], [-1, 0, 0, -1, s, s]];
+        bilder.forEach(function (M) { viertel.forEach(function (v) { feld(v, M); }); });
+        o = o.filter(function (e) { return e.y >= 0 && e.y < s && e.x >= 0 && e.x < s; });
+        return { art: art, n: s, o: o, palette: palette, mass: k === 3 ? 0.8 : 1 };
+    }
+
+    var c = document.getElementById('stoff'), g = c.getContext('2d'), nrFeld = document.getElementById('nr');
+    var ruhig = matchMedia('(prefers-reduced-motion: reduce)');
+    var jetzt = { nr: 0, farbe: 0 }, muster, B = 0, H = 0, p = 1, lauf = 0;
+    function farben() { return PALETTEN[(muster.palette + jetzt.farbe) % PALETTEN.length]; }
+
+    function kachel(zelle) {
+        var k = document.createElement('canvas'); k.width = k.height = zelle * muster.n;
+        var h = k.getContext('2d'), f = farben();
+        muster.o.forEach(function (e) {
+            h.setTransform(e.m[0] * zelle, e.m[1] * zelle, e.m[2] * zelle, e.m[3] * zelle, Math.round(e.m[4] * zelle), Math.round(e.m[5] * zelle));
+            h.fillStyle = f[e.f]; h.fill(new Path2D(e.d));
+        });
+        return k;
+    }
+    function zellmass() {
+        var kurz = Math.min(B, H), z = Math.max(kurz / 9, Math.sqrt(B * H) / 14) * muster.mass;
+        return Math.max(2, Math.round(z * p / 2) * 2);
+    }
+    function male(weich) {
+        cancelAnimationFrame(lauf);
+        var zelle = zellmass(), k = kachel(zelle), rapport = zelle * muster.n;
+        var sx = Math.round((c.width - rapport) / 2) % rapport, sy = Math.round((c.height - rapport) / 2) % rapport;
+        function fuelle() {
+            g.fillStyle = g.createPattern(k, 'repeat'); g.translate(sx, sy); g.fillRect(-sx, -sy, c.width, c.height); g.translate(-sx, -sy);
+        }
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        if (!weich || ruhig.matches || document.hidden) { fuelle(); return; }
+        var t0 = performance.now(), weg = c.width + c.height, war = 0;
+        (function schritt(t) {
+            var a = Math.min(1, Math.max(0, (t - t0) / 620)), bis = Math.ceil(a * weg / zelle) * zelle;
+            if (bis > war) {
+                // Feld fuer Feld in Schraegen aufdecken, wie gewebt
+                g.save(); g.beginPath();
+                for (var y = 0; y < c.height; y += zelle) { var x1 = bis - y; if (x1 > 0) g.rect(0, y, x1, zelle); }
+                g.clip(); fuelle(); g.restore(); war = bis;
+            }
+            if (a < 1) lauf = requestAnimationFrame(schritt); else fuelle();
+        })(t0);
+    }
+    var NAMEN = { spiegel: 'gespiegelt', stern: 'als Rosette', dreh: 'gedreht', versatz: 'halb versetzt', buchstaben: 'aus ganzen Buchstaben' };
+    function zeige(nr, farbe, weich) {
+        jetzt = { nr: nr, farbe: farbe }; muster = entwirf(nr);
+        nrFeld.value = String(nr).padStart(4, '0');
+        var pu = document.getElementById('tupfen'); pu.textContent = '';
+        farben().forEach(function (f) { var i = document.createElement('i'); i.style.background = f; pu.appendChild(i); });
+        c.setAttribute('aria-label', 'Stoffmuster ' + nrFeld.value + ' aus Teilen der Buchstaben D, K, M und N, ' + NAMEN[muster.art] + ', in vier Farben.');
+        male(weich);
+    }
+    function merke() {
+        try { history.pushState({ nr: jetzt.nr, farbe: jetzt.farbe }, '', '#' + String(jetzt.nr).padStart(4, '0') + (jetzt.farbe ? '-' + jetzt.farbe : '')); } catch (e) { /* ohne Verlauf geht es auch */ }
+    }
+    function ausAdresse() {
+        var t = /^#(\d{1,4})(?:-(\d))?$/.exec(location.hash);
+        return t ? { nr: +t[1], farbe: +(t[2] || 0) } : null;
+    }
+    function wuerfel() { return 1000 + Math.floor(Math.random() * 9000); }
+
+    document.getElementById('neu').addEventListener('click', function () { zeige(wuerfel(), 0, true); merke(); });
+    document.getElementById('farbe').addEventListener('click', function () { zeige(jetzt.nr, (jetzt.farbe + 1) % PALETTEN.length, true); merke(); });
+    nrFeld.addEventListener('focus', function () { this.select(); });
+    nrFeld.addEventListener('change', function () {
+        var n = parseInt(this.value, 10);
+        if (isNaN(n) || n < 0) { this.value = String(jetzt.nr).padStart(4, '0'); return; }
+        if (n !== jetzt.nr) { zeige(n % 10000, 0, true); merke(); }
+    });
+    addEventListener('popstate', function (e) { var s = ausAdresse() || e.state; if (s) zeige(s.nr, s.farbe, false); });
+    addEventListener('hashchange', function () { var s = ausAdresse(); if (s && (s.nr !== jetzt.nr || s.farbe !== jetzt.farbe)) zeige(s.nr, s.farbe, false); });
+
+    document.getElementById('bild').addEventListener('click', function () {
+        var f = farben(), n = muster.n, wdh = Math.max(2, Math.round(12 / n)), teile = '', r = '';
+        muster.o.forEach(function (e) {
+            teile += '<path d="' + e.d + '" transform="matrix(' + e.m.join(' ') + ')" fill="' + f[e.f] + '"/>';
+        });
+        for (var y = 0; y < wdh; y++) for (var x = 0; x < wdh; x++) r += '<use href="#r" xlink:href="#r" x="' + x * n + '" y="' + y * n + '"/>';
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2400" height="2400" viewBox="0 0 ' + n * wdh + ' ' + n * wdh +
+            '"><title>DKMN Muster ' + nrFeld.value + '</title><defs><g id="r">' + teile + '</g></defs>' + r + '</svg>';
+        var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+        a.download = 'dkmn-muster-' + nrFeld.value + (jetzt.farbe ? '-' + jetzt.farbe : '') + '.svg';
+        document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    });
+
+    function passe() {
+        var r = c.parentNode.getBoundingClientRect(); B = r.width; H = r.height; p = Math.min(devicePixelRatio || 1, 2);
+        c.width = Math.round(B * p); c.height = Math.round(H * p); male(false);
+    }
+    var start = ausAdresse() || { nr: wuerfel(), farbe: 0 };
+    try { if (!location.hash) history.replaceState(start, ''); } catch (e) { /* egal */ }
+    muster = entwirf(start.nr); jetzt = start; passe(); zeige(start.nr, start.farbe, false);
+    addEventListener('resize', passe);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<!--
+    77 Zwei Ansichten - zwei Koerper aus Nussbaum, jeder so gefraest, dass er aus zwei Richtungen zwei verschiedene Buchstaben
+    zeigt; vier Lampen werfen sie als Schatten an die Wand: D K M N. Die Koerper selbst verraten nichts.
+    Technik: Schnitt zweier Buchstabenkegel (Spitze = Lampe) als exaktes Netz, trapezweise aus den Umrissen berechnet; weil beide
+    Lampen eines Koerpers gleich hoch stehen, sind beide Schatten lueckenlos. WebGL2, Schattenkarten in der Wandebene mit
+    wachsendem Halbschatten, Vollholz als Raumtextur. Die Koerper haengen an Draehten, deren Verdrillung sie zurueckdreht.
+    Schalter: ?ruhe  ?moment=1 (Auftakt, Schatten finden sich)  ?moment=2 (ein Koerper verdreht)  ?moment=3 (volle Drehung)
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#6f665c">
+<title>DKMN</title>
+<style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #6f665c; overscroll-behavior: none; }
+    h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+    #bild { position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; touch-action: none; cursor: default;
+        -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; outline: none; }
+    .gl #bild { opacity: 1; }
+    #ersatz { position: fixed; inset: 0; margin: auto; width: 78%; height: 100%; fill: #2a2420; }
+    .gl #ersatz { display: none; }
+    #marke { position: fixed; left: -11px; top: -11px; width: 20px; height: 20px; border: 1px solid #1f1a16; border-radius: 50%; opacity: 0;
+        pointer-events: none; transition: opacity .3s; }
+    #marke.an { opacity: .75; }
+    #bild:focus-visible ~ #rand { opacity: .55; }
+    #rand { position: fixed; inset: 8px; border: 1px solid #1f1a16; opacity: 0; pointer-events: none; transition: opacity .3s; }
+    footer { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; pointer-events: none;
+        padding: 0 max(24px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+        font: 400 12px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; letter-spacing: .03em; color: #1f1a16; }
+    footer a { color: inherit; text-decoration: none; pointer-events: auto; padding: 10px 14px; margin: -10px -14px; }
+    footer a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    footer a:focus-visible { outline: 1px solid currentColor; }
+</style>
+</head>
+<body>
+<h1>DKMN</h1>
+<canvas id="bild" role="img" tabindex="0" aria-label="DKMN als Schatten: zwei haengende Holzkoerper werfen im Licht von je zwei Lampen je zwei Buchstaben auf die Wand"></canvas>
+<svg id="ersatz" viewBox="0 -1 3.635 1" aria-hidden="true"><path fill-rule="evenodd" d="M0 0H0.33C0.588 0 0.775 -0.210 0.775 -0.5C0.775 -0.790 0.588 -1 0.33 -1H0ZM0.19 -0.165H0.33C0.474 -0.165 0.578 -0.306 0.578 -0.5C0.578 -0.694 0.474 -0.835 0.33 -0.835H0.19ZM0.890 0L1.080 0L1.080 -0.31L1.190 -0.442L1.453 0L1.675 0L1.318 -0.5956L1.655 -1L1.415 -1L1.080 -0.598L1.080 -1L0.890 -1ZM1.760 0L1.940 0L1.940 -0.736L2.145 0L2.305 0L2.510 -0.736L2.510 0L2.690 0L2.690 -1L2.420 -1L2.225 -0.3L2.030 -1L1.760 -1ZM2.855 0L3.035 0L3.035 -0.66L3.430 0L3.635 0L3.635 -1L3.455 -1L3.455 -0.34L3.060 -1L2.855 -1Z"/></svg>
+<div id="marke" aria-hidden="true"></div>
+<div id="rand" aria-hidden="true"></div>
+<footer><span></span></footer>
+<script>
+(function () {
+'use strict';
+/* ---------- Buchstaben: eigene Grotesk, Versalhoehe 1, y nach oben, als Polygone ---------- */
+var SCHRIFT = (function () {
+    function bogen(p, a, b, c, d, n) {
+        for (var i = 1; i <= n; i++) {
+            var t = i / n, s = 1 - t;
+            p.push([s * s * s * a[0] + 3 * s * s * t * b[0] + 3 * s * t * t * c[0] + t * t * t * d[0],
+                s * s * s * a[1] + 3 * s * s * t * b[1] + 3 * s * t * t * c[1] + t * t * t * d[1]]);
+        }
+    }
+    function dForm(x0, xs, x1, y0, y1, k, n) {          // gerader Ruecken, rundes Ohr
+        var p = [[x0, y0], [xs, y0]], ry = (y1 - y0) / 2, m = (y0 + y1) / 2, rx = x1 - xs;
+        bogen(p, [xs, y0], [xs + rx * k, y0], [x1, m - ry * k], [x1, m], n);
+        bogen(p, [x1, m], [x1, m + ry * k], [xs + rx * k, y1], [xs, y1], n);
+        p.push([x0, y1]);
+        return p;
+    }
+    return {
+        D: { b: 0.775, w: [dForm(0, 0.33, 0.775, 0, 1, 0.58, 28), dForm(0.19, 0.33, 0.578, 0.165, 0.835, 0.58, 28).reverse()] },
+        K: { b: 0.785, w: [[[0, 0], [0.19, 0], [0.19, 0.31], [0.30, 0.442], [0.563, 0], [0.785, 0], [0.428, 0.5956], [0.765, 1], [0.525, 1], [0.19, 0.598], [0.19, 1], [0, 1]]] },
+        M: { b: 0.93, w: [[[0, 0], [0.18, 0], [0.18, 0.736], [0.385, 0], [0.545, 0], [0.75, 0.736], [0.75, 0], [0.93, 0], [0.93, 1], [0.66, 1], [0.465, 0.30], [0.27, 1], [0, 1]]] },
+        N: { b: 0.78, w: [[[0, 0], [0.18, 0], [0.18, 0.66], [0.575, 0], [0.78, 0], [0.78, 1], [0.60, 1], [0.60, 0.34], [0.205, 1], [0, 1]]] },
+        luft: { DK: 0.115, KM: 0.085, MN: 0.165 }
+    };
+})();
+/* Abstand zum Umriss, innen negativ */
+function abstand(ch, x, y) {
+    var w = SCHRIFT[ch].w, d = 1e9, innen = false;
+    for (var k = 0; k < w.length; k++) {
+        var p = w[k];
+        for (var i = 0, j = p.length - 1; i < p.length; j = i++) {
+            var ax = p[j][0], ay = p[j][1], ex = p[i][0] - ax, ey = p[i][1] - ay, wx = x - ax, wy = y - ay;
+            var t = Math.max(0, Math.min(1, (wx * ex + wy * ey) / (ex * ex + ey * ey || 1e-9)));
+            var qx = wx - ex * t, qy = wy - ey * t, q = qx * qx + qy * qy;
+            if (q < d) { d = q; }
+            if ((p[i][1] > y) !== (ay > y) && x < (ax - p[i][0]) * (y - p[i][1]) / (ay - p[i][1]) + p[i][0]) { innen = !innen; }
+        }
+    }
+    d = Math.sqrt(d);
+    return innen ? -d : d;
+}
+/* Satz: Zeilen -> Liste {ch, x, y} in Einheiten der Versalhoehe, Ursprung = Mitte des Satzes */
+function satz(zeilen, zeilenluft) {
+    var erg = { l: [], b: 0, h: zeilen.length + (zeilen.length - 1) * zeilenluft };
+    zeilen.forEach(function (z, r) {
+        var x = 0, liste = [];
+        for (var i = 0; i < z.length; i++) {
+            liste.push({ ch: z[i], x: x, y: erg.h / 2 - 1 - r * (1 + zeilenluft) });
+            x += SCHRIFT[z[i]].b + (i < z.length - 1 ? SCHRIFT.luft[z[i] + z[i + 1]] : 0);
+        }
+        erg.b = Math.max(erg.b, x);
+        liste.forEach(function (o) { o.x -= x / 2; });
+        erg.l = erg.l.concat(liste);
+    });
+    return erg;
+}
+function satzAbstand(s, x, y) {
+    var d = 1e9;
+    for (var i = 0; i < s.l.length; i++) {
+        var o = s.l[i], b = SCHRIFT[o.ch].b;
+        if (x - o.x < -1 || x - o.x > b + 1 || y - o.y < -1 || y - o.y > 2) { continue; }
+        d = Math.min(d, abstand(o.ch, x - o.x, y - o.y));
+    }
+    return d;
+}
+
+/* ---------- Rahmen: Zeichenflaeche, Eingabe, Takt, Qualitaet ---------- */
+function zufall(n) { return function () { n = (n + 0x6D2B79F5) | 0; var t = Math.imul(n ^ n >>> 15, 1 | n); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function programm(gl, v, f, attribute) {
+    function teil(art, q) {
+        var s = gl.createShader(art);
+        gl.shaderSource(s, '#version 300 es\nprecision highp float;precision highp int;\n' + q);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) { throw new Error(gl.getShaderInfoLog(s)); }
+        return s;
+    }
+    var p = gl.createProgram();
+    gl.attachShader(p, teil(gl.VERTEX_SHADER, v));
+    gl.attachShader(p, teil(gl.FRAGMENT_SHADER, f));
+    (attribute || []).forEach(function (n, i) { gl.bindAttribLocation(p, i, n); });
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) { throw new Error(gl.getProgramInfoLog(p)); }
+    var u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+    for (var i = 0; i < n; i++) { var a = gl.getActiveUniform(p, i), name = a.name.replace(/\[0\]$/, ''); u[name] = gl.getUniformLocation(p, a.name); }
+    return { p: p, u: u };
+}
+/* stueck: { kontext, init(gl), groesse(b, h), schritt(dt, t), bild(gl, t), wach() -> 0..1, gross(x, y), momente: {n: fn}, ruhe() } */
+function starten(stueck) {
+    var c = document.getElementById('bild'), marke = document.getElementById('marke'), q = location.search;
+    var gl = c.getContext('webgl2', Object.assign({ alpha: false, antialias: true, powerPreference: 'high-performance' }, stueck.kontext || {}));
+    if (!gl) { return; }
+    var R = {
+        gl: gl, b: 1, h: 1, dpr: 1, stufe: 0, t: 0, zeiger: {},
+        ruhig: !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches), fest: false
+    };
+    var moment = (q.match(/[?&]moment=(\d+)/) || [])[1], ruhe = /[?&]ruhe\b/.test(q), dprFest = +(q.match(/[?&]dpr=([\d.]+)/) || [])[1];
+    var STUFEN = [1, 0.84, 0.7, 0.6, 0.5, 0.42], letzte = 0, zeiten = [], still = 0, lauf = 0, rest = 0, tasten = null, verloren = false;
+    R.fest = ruhe || !!moment;
+
+    function groesse() {
+        R.b = Math.max(1, innerWidth); R.h = Math.max(1, innerHeight);
+        var d = dprFest || Math.min(window.devicePixelRatio || 1, 2);
+        if (!dprFest) { d = Math.min(d, Math.sqrt((stueck.pixel || 3.4e6) / (R.b * R.h))) * STUFEN[R.stufe]; }
+        R.dpr = d;
+        var w = Math.round(R.b * d), h = Math.round(R.h * d);
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    }
+    function neu(alles) {
+        groesse();
+        if (alles) { stueck.groesse(R.b, R.h, R); }
+        if (R.fest) { standbild(); } else { wecken(); }
+    }
+    function zeichnen() { if (!verloren) { gl.viewport(0, 0, c.width, c.height); stueck.bild(gl, R.t, R); } }
+    function standbild() {
+        R.t = 0; R.zeiger = {};
+        stueck.ruhe(R);
+        if (moment && stueck.momente[moment]) { stueck.momente[moment](R, rechne); }
+        zeichnen();
+    }
+    function rechne(sek, fn) {
+        var n = Math.round(sek * 120);
+        for (var i = 0; i < n; i++) { if (fn) { fn(i / 120, i / n); } R.t += 1 / 120; stueck.schritt(1 / 120, R.t, R); }
+    }
+    function wecken() { still = 0; if (!lauf && !document.hidden && !R.fest) { letzte = 0; zeiten = []; lauf = requestAnimationFrame(takt); } }
+    function takt(z) {
+        lauf = requestAnimationFrame(takt);
+        if (!letzte) { letzte = z; return; }
+        var dt = (z - letzte) / 1000, wach = stueck.wach(R), id;
+        for (id in R.zeiger) { var p = R.zeiger[id]; if (p.unten || z - p.zuletzt < 2500) { wach = 1; } }
+        if (wach < 0.05) { still += dt; } else { still = 0; }
+        if (still > 3 && dt < 0.030) { return; }                       // in Ruhe genuegen 30 Bilder
+        if (still > 3 && R.ruhig) { cancelAnimationFrame(lauf); lauf = 0; return; }
+        letzte = z;
+        if (still <= 3 && dt < 0.25) { messen(dt); }
+        rest = Math.min(rest + dt, stueck.nachholen || 0.066);
+        if (tasten) { tasteSchritt(Math.min(dt, 0.05)); }
+        while (rest >= 1 / 120) { rest -= 1 / 120; R.t += 1 / 120; stueck.schritt(1 / 120, R.t, R); }
+        zeichnen();
+    }
+    function messen(dt) {
+        zeiten.push(dt);
+        if (zeiten.length < 40) { return; }
+        var s = zeiten.slice().sort(function (a, b) { return a - b; })[26];
+        zeiten = [];
+        if (s > 0.0205 && R.stufe < STUFEN.length - 1) { R.stufe += s > 0.045 && R.stufe < 4 ? 2 : 1; groesse(); if (stueck.stufe) { stueck.stufe(R); } }
+    }
+    /* Eingabe */
+    function setze(id, x, y, unten, z) {
+        var p = R.zeiger[id];
+        if (!p) { p = R.zeiger[id] = { x: x, y: y, ax: x, ay: y, kraft: 0 }; }
+        p.x = x; p.y = y; p.unten = unten; p.zuletzt = z || performance.now(); p.weg = false;
+        wecken();
+    }
+    R.setze = setze;
+    c.addEventListener('pointerdown', function (e) {
+        if (c.setPointerCapture) { try { c.setPointerCapture(e.pointerId); } catch (x) { /* egal */ } }
+        tasten = null; marke.className = '';
+        setze(e.pointerId, e.clientX, e.clientY, true);
+        if (stueck.druck) { stueck.druck(R.zeiger[e.pointerId], R); }
+    });
+    c.addEventListener('pointermove', function (e) { setze(e.pointerId, e.clientX, e.clientY, e.buttons > 0); });
+    function los(e) {
+        var p = R.zeiger[e.pointerId];
+        if (!p) { return; }
+        if (p.unten && stueck.gelassen) { stueck.gelassen(p, R); }
+        p.unten = false;
+        if (e.pointerType !== 'mouse' || e.type !== 'pointerup') { p.weg = true; }
+        wecken();
+    }
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (n) { c.addEventListener(n, los); });
+    ['touchstart', 'touchmove', 'gesturestart', 'dblclick', 'contextmenu'].forEach(function (n) { c.addEventListener(n, function (e) { e.preventDefault(); }, { passive: false }); });
+    var RICHT = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    c.addEventListener('keydown', function (e) {
+        if (RICHT[e.key]) {
+            if (!tasten) { tasten = { x: R.b / 2, y: R.h / 2, an: {} }; }
+            tasten.an[e.key] = true; e.preventDefault(); wecken();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            stueck.gross(tasten ? tasten.x : R.b / 2, tasten ? tasten.y : R.h / 2, R); wecken();
+        } else if (e.key === 'Escape') { tasten = null; marke.className = ''; if (R.zeiger.taste) { R.zeiger.taste.weg = true; } }
+    });
+    c.addEventListener('keyup', function (e) { if (tasten) { delete tasten.an[e.key]; } });
+    c.addEventListener('blur', function () { tasten = null; marke.className = ''; if (R.zeiger.taste) { R.zeiger.taste.weg = true; } });
+    function tasteSchritt(dt) {
+        var k, geht = false, v = Math.max(R.b, R.h) * 0.42 * dt;
+        for (k in tasten.an) { tasten.x += RICHT[k][0] * v; tasten.y += RICHT[k][1] * v; geht = true; }
+        tasten.x = Math.max(0, Math.min(R.b, tasten.x)); tasten.y = Math.max(0, Math.min(R.h, tasten.y));
+        if (geht) { setze('taste', tasten.x, tasten.y, false); marke.className = 'an'; }
+        marke.style.transform = 'translate(' + tasten.x + 'px,' + tasten.y + 'px)';
+    }
+    /* Lebenslauf der Seite */
+    var warte = 0;
+    addEventListener('resize', function () { clearTimeout(warte); warte = setTimeout(function () { neu(true); }, 60); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) { cancelAnimationFrame(lauf); lauf = 0; } else { wecken(); } });
+    c.addEventListener('webglcontextlost', function (e) { e.preventDefault(); verloren = true; cancelAnimationFrame(lauf); lauf = 0; });
+    c.addEventListener('webglcontextrestored', function () { verloren = false; stueck.init(gl, R); neu(true); });
+    groesse();
+    stueck.init(gl, R);
+    stueck.groesse(R.b, R.h, R);
+    document.documentElement.className = 'gl';
+    if (R.fest) { standbild(); } else { if (R.ruhig) { stueck.ruhe(R); } else if (stueck.auftakt) { stueck.auftakt(R); } wecken(); }
+}
+/* ---------- 77 Zwei Ansichten ---------- */
+var koerper = [], hw = 2, hh = 1.4, auge = [0, -3, 9], D = 9, zl = 2.6, M0 = 1.85, HOEHER = 1.02;
+var wandP, holzP, tiefP, drahtP, leer, karte, rahmen, sNah, KACHEL = 1024, FEN = [2.5, 2.1];
+
+/* ---------- Geometrie: Schnitt zweier Buchstabenkegel ---------- */
+function querschnitt(ch, ya, yb) {                      // Trapeze des Buchstabens im Band ya..yb (keine Ecke dazwischen)
+    var m = (ya + yb) / 2, k = [], erg = [];
+    SCHRIFT[ch].w.forEach(function (p) {
+        for (var i = 0, j = p.length - 1; i < p.length; j = i++) {
+            var a = p[j], b = p[i];
+            if ((a[1] > m) !== (b[1] > m)) { var f = function (y) { return a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]); }; k.push([f(m), f(ya), f(yb)]); }
+        }
+    });
+    k.sort(function (a, b) { return a[0] - b[0]; });
+    for (var i = 0; i + 1 < k.length; i += 2) { erg.push([k[i][1], k[i + 1][1], k[i][2], k[i + 1][2]]); }
+    return erg;
+}
+function hoehen(ch) {
+    var y = [];
+    SCHRIFT[ch].w.forEach(function (p) { p.forEach(function (q) { y.push(q[1]); }); });
+    return y.sort(function (a, b) { return a - b; }).filter(function (v, i, l) { return !i || v - l[i - 1] > 1e-6; });
+}
+function netz(k) {
+    // Koordinaten (u, v, y): Schattenlage in Buchstabe a, in Buchstabe b, gemeinsame Hoehe
+    var aus = [];
+    function ort(u, v, y) {
+        var XA = k.xa + u, XB = k.xb + v, m = 1 - (XA - XB) / (k.la - k.lb);
+        return [k.la + (XA - k.la) / m, k.ly + (k.y + y - k.ly) / m, zl * (1 - 1 / m)];
+    }
+    k.ort = ort;
+    function ecke(q, d1, d2, nach) {                    // q = (u,v,y), d1 und d2 Tangenten, nach = Aussenrichtung, alles im (u,v,y)-Raum
+        var e = 1e-3, p = ort(q[0], q[1], q[2]);
+        function abl(d) { var r = ort(q[0] + d[0] * e, q[1] + d[1] * e, q[2] + d[2] * e); return [r[0] - p[0], r[1] - p[1], r[2] - p[2]]; }
+        var a = abl(d1), b = abl(d2), c = abl(nach), n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        var l = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) || 1;
+        if (n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < 0) { l = -l; }
+        aus.push(p[0], p[1], p[2], n[0] / l, n[1] / l, n[2] / l, q[0], q[1], q[2]);
+    }
+    function viereck(q, t, d, r) { [0, 1, 2, 0, 2, 3].forEach(function (i) { ecke(q[i], t[i], d, r); }); }
+    [0, 1].forEach(function (seite) {
+        var a = seite ? k.b : k.a, b = seite ? k.a : k.b, yb = hoehen(b);
+        function uvy(p, q, y) { return seite ? [q, p, y] : [p, q, y]; }
+        SCHRIFT[a].w.forEach(function (p) {
+            var n = p.length;
+            function richt(i) { var s = p[i], e = p[(i + 1) % n], l = Math.hypot(e[0] - s[0], e[1] - s[1]) || 1; return [(e[0] - s[0]) / l, (e[1] - s[1]) / l]; }
+            for (var i = 0; i < n; i++) {
+                var s = p[i], e = p[(i + 1) % n], r = richt(i), v = richt((i + n - 1) % n), w = richt((i + 1) % n);
+                if (Math.hypot(e[0] - s[0], e[1] - s[1]) < 1e-7) { continue; }
+                // Aussenrichtung der Kante
+                var mx = (s[0] + e[0]) / 2, my = (s[1] + e[1]) / 2, aussen = abstand(a, mx + r[1] * 1e-3, my - r[0] * 1e-3) > 0 ? [r[1], -r[0]] : [-r[1], r[0]];
+                var t0 = v[0] * r[0] + v[1] * r[1] > 0.93 ? [v[0] + r[0], v[1] + r[1]] : r, t1 = w[0] * r[0] + w[1] * r[1] > 0.93 ? [w[0] + r[0], w[1] + r[1]] : r;
+                var quer = uvy(0, 1, 0), nach = uvy(aussen[0], 0, aussen[1]);
+                if (Math.abs(e[1] - s[1]) < 1e-5) {     // waagerechte Kante: Deckflaeche
+                    if (seite && (s[1] < 1e-5 || s[1] > 1 - 1e-5)) { continue; }
+                    var yi = s[1] - aussen[1] * 2e-5;
+                    querschnitt(b, yi, yi).forEach(function (z) {
+                        var t = uvy(1, 0, 0);
+                        viereck([uvy(s[0], z[0], s[1]), uvy(e[0], z[0], s[1]), uvy(e[0], z[1], s[1]), uvy(s[0], z[1], s[1])], [t, t, t, t], quer, nach);
+                    });
+                    continue;
+                }
+                var lo = Math.min(s[1], e[1]), hi = Math.max(s[1], e[1]), ys = [lo].concat(yb.filter(function (y) { return y > lo + 1e-6 && y < hi - 1e-6; }), [hi]);
+                for (var j = 0; j + 1 < ys.length; j++) {
+                    querschnitt(b, ys[j], ys[j + 1]).forEach(function (z) {
+                        function f(y) { return (y - s[1]) / (e[1] - s[1]); }
+                        function pu(y) { return s[0] + (e[0] - s[0]) * f(y); }
+                        function tg(y) { var g = f(y), x = [t0[0] + (t1[0] - t0[0]) * g, t0[1] + (t1[1] - t0[1]) * g]; return uvy(x[0], 0, x[1]); }
+                        var y0 = ys[j], y1 = ys[j + 1];
+                        viereck([uvy(pu(y0), z[0], y0), uvy(pu(y0), z[1], y0), uvy(pu(y1), z[3], y1), uvy(pu(y1), z[2], y1)], [tg(y0), tg(y0), tg(y1), tg(y1)], quer, nach);
+                    });
+                }
+            }
+        });
+    });
+    return new Float32Array(aus);
+}
+/* Schwerpunkt und Aufhaengung */
+function haengung(k) {
+    var sx = 0, sz = 0, s = 0, i, j, l, ba = SCHRIFT[k.a].b, bb = SCHRIFT[k.b].b, y;
+    for (l = 0; l < 14; l++) {
+        y = (l + 0.5) / 14;
+        for (i = 0; i < 22; i++) {
+            if (abstand(k.a, (i + 0.5) / 22 * ba, y) > 0) { continue; }
+            for (j = 0; j < 22; j++) {
+                if (abstand(k.b, (j + 0.5) / 22 * bb, y) > 0) { continue; }
+                var p = k.ort((i + 0.5) / 22 * ba, (j + 0.5) / 22 * bb, y), m = 1 / (1 - p[2] / zl), g = 1 / (m * m * m * m);
+                sx += p[0] * g; sz += p[2] * g; s += g;
+            }
+        }
+    }
+    k.ax = sx / s; k.az = sz / s;
+    // Aufhaengepunkt: die Stelle der Oberseite, die dem Schwerpunkt am naechsten liegt
+    var best = 1e9, wo = null;
+    for (i = 0; i < 60; i++) {
+        for (j = 0; j < 60; j++) {
+            var u = (i + 0.5) / 60 * ba, v = (j + 0.5) / 60 * bb;
+            if (abstand(k.a, u, 0.97) > -0.025 || abstand(k.b, v, 0.97) > -0.025) { continue; }
+            var o = k.ort(u, v, 1), e = (o[0] - k.ax) * (o[0] - k.ax) + (o[2] - k.az) * (o[2] - k.az);
+            if (e < best) { best = e; wo = o; }
+        }
+    }
+    if (wo) { k.ax = wo[0]; k.ay = wo[1]; k.az = wo[2]; } else { k.ay = k.ly; }
+}
+function abstandsbild(gl, k) {                          // Abstaende beider Buchstaben fuer Verdeckung und Kantenfase
+    var n = 160, d = new Uint8Array(n * n * 2), i, j, r = 0.25;
+    for (j = 0; j < n; j++) {
+        for (i = 0; i < n; i++) {
+            var x = (i + 0.5) / n * 1.4 - 0.2, y = (j + 0.5) / n * 1.4 - 0.2;
+            d[(j * n + i) * 2] = Math.max(0, Math.min(255, (abstand(k.a, x, y) / r * 0.5 + 0.5) * 255));
+            d[(j * n + i) * 2 + 1] = Math.max(0, Math.min(255, (abstand(k.b, x, y) / r * 0.5 + 0.5) * 255));
+        }
+    }
+    var t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, n, n, 0, gl.RG, gl.UNSIGNED_BYTE, d);
+    [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(function (p) { gl.texParameteri(gl.TEXTURE_2D, p[0], p[1]); });
+    return t;
+}
+
+/* ---------- Shader ---------- */
+var GEM = `
+uniform highp sampler2D uKarte; uniform highp sampler2DShadow uKarteV;
+uniform vec4 uLampe[4]; uniform vec4 uFen[4]; uniform vec2 uFenMass; uniform float uZl; uniform int uProben; uniform float uSchieber; uniform float uWeit;
+const vec3 WARM=vec3(1.,.845,.655);
+float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float rausch(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+/* Karte j: Bild der Wandebene, von Lampe j aus gesehen; Tiefe = (Vergroesserung - 1) / 1.6 */
+vec2 kachel(int j,vec2 w){return ((w-uFen[j].xy)/uFenMass+.5+vec2(j&1,j>>1))*.5;}
+float schatten(int j,vec3 p,float vers,vec2 rein){
+    float m=uZl/(uZl-p.z);
+    vec2 l=uLampe[j].xy,w=l+(p.xy-l)*m+rein,r=abs(w-uFen[j].xy)/uFenMass;
+    if(max(r.x,r.y)>.485){return 1.;}
+    const float LAMPE=.0115;float mv=uZl/(uZl-p.z-vers);
+    float a0=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))*6.2832,zs=0.,n=0.;
+    // Verdecker suchen; Suchkreis = groesstmoeglicher Halbschatten
+    float mz=max(2.1-m,.05),such=LAMPE*mz;
+    for(int i=0;i<10;i++){
+        float a=a0+float(i)*2.39996,q=sqrt((float(i)+.5)/10.);
+        float z=1.+1.6*texture(uKarte,kachel(j,w+vec2(cos(a),sin(a))*q*such)).r;
+        if(z>mv){zs+=z;n+=1.;}
+    }
+    if(n<.5){return 1.;}
+    zs/=n;
+    float rad=max(LAMPE*(zs-m),.0026),s=0.;
+    float t=(mv-1.)/1.6;
+    for(int i=0;i<uProben;i++){
+        float a=a0+float(i)*2.39996,q=sqrt((float(i)+.5)/float(uProben));
+        s+=texture(uKarteV,vec3(kachel(j,w+vec2(cos(a),sin(a))*q*rad),t));
+    }
+    return s/float(uProben);
+}
+/* Vier Profilscheinwerfer mit Blendenschiebern: jeder leuchtet nur sein Feld aus, die Raender gehen weich ineinander ueber */
+float pool(int j,vec2 w){vec2 d=(w-uLampe[j].zw)/vec2(.80*uWeit,1.02);float q=dot(d,d);return 1./(1.+q*q*.9+q*.25);}
+float strahl(int j,vec2 w){
+    float s=0.,e=0.,mein=0.;
+    for(int i=0;i<4;i++){
+        vec2 d=max(abs(w-uLampe[i].zw)-uFen[i].zw,-.3);
+        float g=pool(i,w),h=exp(-uSchieber*(d.x+d.y));s+=h;e+=g;if(i==j){mein=h;}
+    }
+    return mein/s*(1.-exp(-1.55*e));
+}
+vec3 anzeige(vec3 c){c=max(c,0.);c=c*(1.+c*.06)/(1.+c*.34);return pow(clamp(c*1.24,0.,1.),vec3(1./2.2));}
+`;
+var WAND_V = `uniform vec2 uHalb;out vec2 vP;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;vP=p*uHalb;gl_Position=vec4(p,.99999,1);}`;
+var WAND_F = GEM + `
+in vec2 vP;out vec4 o;uniform vec2 uHalb;uniform vec4 uDraht[2];uniform int uEinzeln;
+void main(){
+    vec3 p=vec3(vP,0.);
+    // geglaetteter Kalkputz: breite Kellenzuege, feines Korn
+    float zug=rausch(vP*vec2(1.7,3.1)+rausch(vP*2.3)*1.4)*.55+rausch(vP*vec2(6.,9.))*.28+rausch(vP*31.)*.17;
+    float korn=rausch(vP*190.);
+    vec3 alb=vec3(.790,.755,.705)*(.94+.105*zug+.030*(korn-.5));
+    vec2 nb=vec2(rausch(vP*31.+3.)-.5,rausch(vP*31.+17.)-.5)*.05+vec2(rausch(vP*5.)-.5,rausch(vP*5.+9.)-.5)*.05;
+    vec3 E=vec3(.050,.055,.065)*(1.-.25*vP.y/uHalb.y)+WARM*(.012+.050*max(max(pool(0,vP),pool(1,vP)),max(pool(2,vP),pool(3,vP))));
+    float nah=0.;
+    for(int j=0;j<4;j++){
+        float b=strahl(j,vP);
+        if(b<.004){continue;}
+        float s=schatten(j,p,.02,vec2(0));
+        // Draht: duenner als die Lampe, darum nur ein Hauch von Schatten
+        vec4 d=uDraht[j>>1];
+        vec2 l=uLampe[j].xy;float m=uZl/(uZl-d.y),X=l.x+(d.x-l.x)*m,Y=l.y+(d.z-l.y)*m,br=.0085*(m-1.)+.0035;
+        float q=(vP.x-X)/br;
+        s*=1.-.40*exp(-q*q*1.6)*smoothstep(Y-.01,Y+.01,vP.y)*step(.5,d.w);
+        vec3 ld=normalize(vec3(uLampe[j].xy-vP,uZl));
+        E+=WARM*1.32*b*s*(1.+dot(nb,ld.xy)*1.2);
+    }
+    vec3 c=alb*E;
+    vec2 r=vP/uHalb;
+    c*=1.-.16*dot(r,r);
+    o=vec4(anzeige(c)+(hash(gl_FragCoord.xy+3.)-.5)/190.,1);
+}`;
+var DREH = `vec3 dreh(vec3 p,vec4 a){float c=cos(a.w),s=sin(a.w);return vec3(p.x*c+p.z*s,p.y,-p.x*s+p.z*c);}`;
+var HOLZ_V = `
+in vec3 aP;in vec3 aN;in vec3 aQ;
+uniform vec4 uAchse;uniform vec3 uAuge;uniform vec2 uHalb;out vec3 vP;out vec3 vN;out vec3 vR;out vec3 vQ;
+${DREH}
+void main(){
+    vec3 a=vec3(uAchse.x,0,uAchse.y),p=dreh(aP-a,uAchse)+a;
+    vP=p;vR=aP;vQ=aQ;vN=dreh(aN,uAchse);
+    float d=uAuge.z-p.z,w=d/uAuge.z;
+    float n=uAuge.z-3.,f=uAuge.z+.5;
+    gl_Position=vec4((uAuge.xy*w+p.xy-uAuge.xy)/uHalb,(f+n)/(f-n)*w-2.*f*n/(f-n)/uAuge.z,w);
+}`;
+var HOLZ_F = GEM + `
+in vec3 vP;in vec3 vN;in vec3 vR;in vec3 vQ;out vec4 o;
+uniform vec3 uAuge;uniform sampler2D uAbst;uniform vec4 uKegel;uniform vec4 uKegel2;uniform int uErste;uniform float uDrehung;uniform float uSaat;uniform float uPx;
+vec2 beide(vec3 q){                                      // Abstand zu beiden Buchstabenflaechen im Ruhezustand
+    float m=uZl/(uZl-q.z);
+    float Y=uKegel.z+(q.y-uKegel.z)*m-uKegel.w;
+    vec2 u=vec2(uKegel.x+(q.x-uKegel.x)*m-uKegel2.x,uKegel.y+(q.x-uKegel.y)*m-uKegel2.y);
+    float a=texture(uAbst,(vec2(u.x,Y)+.2)/1.4).r,b=texture(uAbst,(vec2(u.y,Y)+.2)/1.4).g;
+    return (vec2(a,b)-.5)*.5/m;
+}
+float huelle(vec3 q){vec2 d=beide(q);return max(d.x,d.y);}
+float r3(vec3 p){return mix(rausch(p.xy+floor(p.z)*37.),rausch(p.xy+floor(p.z)*37.+37.),smoothstep(0.,1.,fract(p.z)));}
+vec3 holz(vec3 q,out float glatt){
+    // Nussbaum: Jahrringe um eine leicht geneigte Achse ausserhalb des Blocks, Faserzug, Poren
+    vec3 w=q*vec3(1.,.13,1.);
+    vec2 c=q.xz+vec2(.52+uSaat*.3,-1.25)+vec2(q.y*.16,q.y*.07);
+    c+=.050*vec2(r3(w*4.+uSaat*9.)-.5,r3(w*4.+20.)-.5)+.012*vec2(r3(w*16.)-.5,r3(w*16.+5.)-.5);
+    float r=length(c)*21.+r3(vec3(q.xz*2.,q.y*.5))*1.2;
+    float f=fract(r),ring=smoothstep(0.,.80,f)*(1.-smoothstep(.80,1.,f));
+    float fas=r3(vec3(q.xz*150.,q.y*5.)),fas2=r3(vec3(q.xz*60.,q.y*2.5+3.));
+    float por=smoothstep(.70,.86,r3(vec3(q.xz*210.,q.y*9.)))*(.35+.65*(1.-ring));
+    float breit=r3(vec3(q.xz*3.2,q.y*.8)+uSaat*4.);
+    vec3 hell=vec3(.232,.128,.070),dunkel=vec3(.084,.040,.020);
+    vec3 k=mix(hell,dunkel,clamp(ring*.42+breit*.62-.14+(fas-.5)*.26+(fas2-.5)*.30,0.,1.));
+    k*=1.-por*.50;
+    glatt=1.-por*.7;
+    return k;
+}
+void main(){
+    vec3 n=normalize(vN),v=normalize(uAuge-vP);
+    float c0=cos(uDrehung),s0=sin(uDrehung);
+    vec3 nr=vec3(n.x*c0-n.z*s0,n.y,n.x*s0+n.z*c0);        // Normale im Ruhezustand
+    // Verdeckung entlang der Normalen im Abstandsfeld des Koerpers
+    float ao=0.,g=1.;
+    for(int i=1;i<=5;i++){float h=.030*float(i);ao+=max(h-max(huelle(vR+nr*h),0.),0.)*g;g*=.78;}
+    ao=exp(-ao*6.5);
+    // gebrochene Kanten: wo beide Buchstabenflaechen sich treffen
+    vec2 d=beide(vR-nr*.004);float k=max(.010,uPx*1.3);
+    float kante=smoothstep(k,0.,-min(d.x,d.y))*smoothstep(-k*1.7,-k*.4,min(d.x,d.y)*.5+max(d.x,d.y)*.5);
+    float glatt;vec3 alb=holz(vR,glatt);
+    vec3 E=vec3(0),G=vec3(0);
+    float rau=.40;
+    for(int j=uErste;j<uErste+2;j++){
+        vec3 l=vec3(uLampe[j].xy,uZl)-vP;float r2=dot(l,l);l/=sqrt(r2);
+        float nl=max(dot(n,l),0.);
+        if(nl<=0.){continue;}
+        float m=uZl/(uZl-vP.z);
+        vec2 w=uLampe[j].xy+(vP.xy-uLampe[j].xy)*m;
+        // Hintere Kanten liegen genau auf der Schattengrenze: Messpunkt eine Spur nach innen ruecken
+        vec2 gr=(j==uErste)?vec2(beide(vR+vec3(.01,0,0)).x-beide(vR-vec3(.01,0,0)).x,beide(vR+vec3(0,.01,0)).x-beide(vR-vec3(0,.01,0)).x)
+            :vec2(beide(vR+vec3(.01,0,0)).y-beide(vR-vec3(.01,0,0)).y,beide(vR+vec3(0,.01,0)).y-beide(vR-vec3(0,.01,0)).y);
+        float s=schatten(j,vP+n*.006,.010+.02*(1.-nl),-gr/max(length(gr),1e-4)*.016*c0*c0)*m*m*.36*smoothstep(.015,.09,nl);
+        vec3 h=normalize(l+v);
+        float nh=max(dot(n,h),0.),nv=max(dot(n,v),.05),a=rau*rau,q=nh*nh*(a*a-1.)+1.;
+        float spec=a*a/(3.1416*q*q)*.25/max(mix(nl*nv,1.,.12),.05)*(.04+.96*pow(1.-max(dot(v,h),0.),5.));
+        E+=WARM*nl*s*1.30;G+=WARM*nl*s*spec*glatt*2.4;
+    }
+    // Umgebung: helle Wand dahinter, warmer Rueckschein von unten, dunkler Raum davor
+    float wand=.5-.5*n.z,ob=.5+.5*n.y;
+    vec3 U=mix(vec3(.085,.080,.078),vec3(.46,.36,.265),wand*wand)*(.8+.55*(1.-ob));
+    E+=U*ao;
+    vec3 r=reflect(-v,n);
+    float fr=.04+.55*pow(1.-max(dot(n,v),0.),5.);
+    G+=fr*mix(vec3(.05),vec3(.62,.50,.38),smoothstep(.2,-.6,r.z))*ao*glatt;
+    vec3 c=alb*E*1.15+G;
+    c*=1.+kante*.22;
+    o=vec4(anzeige(c)+(hash(gl_FragCoord.xy+5.)-.5)/190.,1);
+}`;
+var TIEF_V = `
+in vec3 aP;uniform vec4 uAchse;uniform vec2 uL;uniform vec4 uFenJ;uniform vec2 uFenMass;uniform float uZl;
+${DREH}
+void main(){
+    vec3 a=vec3(uAchse.x,0,uAchse.y),p=dreh(aP-a,uAchse)+a;
+    float w=1.-p.z/uZl;                                  // Projektion von der Lampe auf die Wandebene
+    vec2 X=uL*w+(p.xy-uL);
+    gl_Position=vec4((X-uFenJ.xy*w)/uFenMass*2.,2.*(1.-w)/1.6-w,w);   // Tiefe = (Vergroesserung - 1) / 1.6
+}`;
+var TIEF_F = `void main(){}`;
+var DRAHT_V = `
+uniform vec4 uDraht;uniform vec3 uAuge;uniform vec2 uHalb;uniform vec2 uBreite;out float vQ;out float vY;
+void main(){
+    vec2 e=vec2(gl_VertexID&1,gl_VertexID>>1);
+    vec3 p=vec3(uDraht.x,mix(uDraht.z,uDraht.z+6.,e.y),uDraht.y);
+    float w=(uAuge.z-p.z)/uAuge.z;
+    vec2 s=(uAuge.xy+(p.xy-uAuge.xy)/w)/uHalb;
+    vQ=e.x*2.-1.;vY=p.y;
+    float n=uAuge.z-3.,f=uAuge.z+.5;
+    s.x+=vQ*uBreite.x;
+    gl_Position=vec4(s*w,(f+n)/(f-n)*w-2.*f*n/(f-n)/uAuge.z,w);
+}`;
+var DRAHT_F = `in float vQ;in float vY;out vec4 o;uniform vec2 uBreite;uniform float uUnten;
+void main(){float a=clamp((1.-abs(vQ))*uBreite.y,0.,1.);float h=exp(-max(vY-uUnten-.4,0.)*.9);vec3 c=mix(vec3(.10,.085,.07),vec3(.50,.43,.35),(vQ*-.5+.5)*h);o=vec4(c*a*.95,a*.95);}`;
+
+var stueck = {
+    pixel: 3.0e6, nachholen: 0.25,
+    init: function (gl) {
+        wandP = programm(gl, WAND_V, WAND_F);
+        holzP = programm(gl, HOLZ_V, HOLZ_F, ['aP', 'aN', 'aQ']);
+        tiefP = programm(gl, TIEF_V, TIEF_F, ['aP']);
+        drahtP = programm(gl, DRAHT_V, DRAHT_F);
+        leer = gl.createVertexArray();
+        karte = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, karte);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, KACHEL * 2, KACHEL * 2);
+        rahmen = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, rahmen);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, karte, 0);
+        gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        sNah = [0, 1].map(function (v) {
+            var s = gl.createSampler(), f = v ? gl.LINEAR : gl.NEAREST;
+            gl.samplerParameteri(s, gl.TEXTURE_MIN_FILTER, f); gl.samplerParameteri(s, gl.TEXTURE_MAG_FILTER, f);
+            gl.samplerParameteri(s, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.samplerParameteri(s, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            if (v) { gl.samplerParameteri(s, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE); gl.samplerParameteri(s, gl.TEXTURE_COMPARE_FUNC, gl.GEQUAL); }
+            return s;
+        });
+        koerper = [];
+    },
+    groesse: function (b, h, R) {
+        var gl = R.gl, eine = b / h > 1.05, alt = koerper;
+        if (alt.length && alt.eine === eine) { this.blick(b, h, eine); return; }
+        alt.forEach(function (k) { gl.deleteBuffer(k.puffer); gl.deleteVertexArray(k.vao); gl.deleteTexture(k.abst); });
+        koerper = []; koerper.eine = eine;
+        if (eine) {
+            // Verschraenkt: Koerper 1 traegt D und M, Koerper 2 traegt K und N - so steht das Wort dicht
+            var s = satz(['DKMN'], 0).l;
+            koerper.push({ a: 'D', b: 'M', xa: s[0].x, xb: s[2].x, y: -1.13 }, { a: 'K', b: 'N', xa: s[1].x, xb: s[3].x, y: -1.13 });
+        } else {
+            var l = 0.62;
+            [['D', 'K', -0.20], ['M', 'N', -2.25]].forEach(function (z) {
+                var w = SCHRIFT[z[0]].b + l + SCHRIFT[z[1]].b;
+                koerper.push({ a: z[0], b: z[1], xa: -w / 2, xb: -w / 2 + SCHRIFT[z[0]].b + l, y: z[2] });
+            });
+        }
+        koerper.forEach(function (k, i) {
+            var ca = k.xa + SCHRIFT[k.a].b / 2, cb = k.xb + SCHRIFT[k.b].b / 2, dx = (cb - ca) / (M0 - 1), mi = (ca + cb) / 2;
+            k.la = mi + dx / 2; k.lb = mi - dx / 2; k.ly = k.y + 0.5 + HOEHER * M0;
+            k.ziele = [[ca, k.y + 0.5], [cb, k.y + 0.5]];
+            var d = netz(k);
+            haengung(k);
+            k.n = d.length / 9; k.phi = 0; k.om = 0; k.saat = i;
+            k.vao = gl.createVertexArray(); k.puffer = gl.createBuffer();
+            gl.bindVertexArray(k.vao); gl.bindBuffer(gl.ARRAY_BUFFER, k.puffer); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW);
+            for (var a = 0; a < 3; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 3, gl.FLOAT, false, 36, a * 12); }
+            gl.bindVertexArray(null);
+            k.abst = abstandsbild(gl, k);
+            k.yb = k.ly + (k.y + 0.5 - k.ly) / M0;
+        });
+        this.blick(b, h, eine);
+    },
+    blick: function (b, h, eine) {
+        var e;
+        if (eine) { e = Math.min(b * 0.80 / 3.635, h / 2.92); D = 9; this.ey = koerper[0].yb - 3.1; }
+        else { e = Math.min(b * 0.84 / 2.33, h / 5.0); D = 16; this.ey = (koerper[0].yb + koerper[1].yb) / 2 - 6; }
+        hw = b / e / 2; hh = h / e / 2; this.e = e;
+        this.my = eine ? 0 : 0;
+    },
+    ruhe: function () { this.t0 = 0; koerper.forEach(function (k) { k.phi = 0; k.om = 0; }); },
+    auftakt: function () { koerper.forEach(function (k, i) { k.start = k.phi = i ? -1.15 : 0.95; k.om = 0; }); this.t0 = 0.0001; },
+    naehe: function (k, x, y, R) {
+        var px = (x - R.b / 2) / this.e - (k.xa + k.xb + SCHRIFT[k.b].b) / 2, py = koerper.eine ? 0 : ((R.h / 2 - y) / this.e - k.y - 0.95) * 0.75;
+        return Math.exp(-(px * px + py * py) / 0.42);
+    },
+    schritt: function (dt, t, R) {
+        var self = this, id, p, sum = 0;
+        for (id in R.zeiger) {
+            p = R.zeiger[id];
+            var a = 1 - Math.exp(-dt * 14), dx = (p.x - p.ax) * a;
+            p.ax += dx; p.ay += (p.y - p.ay) * a;
+            koerper.forEach(function (k) {
+                var f = self.naehe(k, p.ax, p.ay, R) * dx / self.e;
+                k.om += f * (p.unten ? 11 : 5.2);              // Mitnehmen durch die Hand, nicht festkleben
+                if (p.unten) { k.om *= 1 - dt * 1.5 * self.naehe(k, p.ax, p.ay, R); }
+            });
+            if (p.weg && Math.abs(p.x - p.ax) < 1) { delete R.zeiger[id]; }
+        }
+        if (this.t0 && sum === 0) {                             // Auftakt: beide drehen sich ruhig in die Lage, in der die Schatten passen
+            this.t0 += dt;
+            var w = 4.4 * this.t0, da = true;
+            for (id in R.zeiger) { da = false; }
+            koerper.forEach(function (k) { k.phi = k.start * (1 + w) * Math.exp(-w); k.om = -k.start * 4.4 * w * Math.exp(-w); });
+            this.unruhe = 1;
+            if (da && this.t0 < 2.4) { return; }
+            this.t0 = 0;
+        }
+        koerper.forEach(function (k, i) {
+            // Draht dreht zurueck; volle Umdrehungen gleitet er ueber sein Lager
+            k.om += (-6.4 * Math.sin(k.phi) - (R.ruhig ? 5 : 1.75) * k.om) * dt;
+            if (!R.ruhig && !R.fest) { k.om += 0.020 * Math.sin(t * (0.37 + i * 0.09) + i * 2 + 1.5 * Math.sin(t * 0.13)) * dt * 6.4; }
+            k.phi += k.om * dt;
+            sum = Math.max(sum, Math.abs(k.om), Math.abs(Math.sin(k.phi / 2)));
+        });
+        this.unruhe = sum;
+    },
+    wach: function () { return (this.unruhe || 0) > 0.05 ? 1 : 0; },
+    gross: function (x, y, R) { koerper.forEach(function (k, i) { k.om += (i ? -1 : 1) * 12; }); this.t0 = 0; },
+    momente: {
+        1: function (R, rechne) { stueck.auftakt(); rechne(0.42); },
+        2: function (R, rechne) { koerper[0].phi = 0.62; },
+        3: function (R, rechne) { koerper[0].phi = 1.45; koerper[1].phi = -0.8; }
+    },
+    bild: function (gl, t, R) {
+        var self = this, leb = R.fest || R.ruhig ? 0 : 1, i, j;
+        var lam = [], fen = [], dr = [], f = koerper.eine ? 9 : 0.95, dv = 0;
+        koerper.forEach(function (k) {
+            lam.push(k.la, k.ly, k.ziele[0][0], k.ziele[0][1], k.lb, k.ly, k.ziele[1][0], k.ziele[1][1]);
+            fen.push(k.ziele[0][0], k.ziele[0][1], SCHRIFT[k.a].b / 2, f, k.ziele[1][0], k.ziele[1][1], SCHRIFT[k.b].b / 2, f);
+            dr.push(k.ax, k.az, k.ay, 1); dv = Math.max(dv, Math.abs(Math.sin(k.phi / 2)));
+        });
+        /* 1. Schattenkarten, nur wenn sich etwas gedreht hat */
+        var stand = koerper.map(function (k) { return k.phi.toFixed(5); }).join();
+        if (stand !== this.stand || this.gl !== karte) {
+            this.stand = stand; this.gl = karte;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, rahmen);
+            gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.GREATER); gl.clearDepth(0);
+            gl.viewport(0, 0, KACHEL * 2, KACHEL * 2); gl.clear(gl.DEPTH_BUFFER_BIT);
+            gl.useProgram(tiefP.p);
+            gl.uniform2f(tiefP.u.uFenMass, FEN[0], FEN[1]); gl.uniform1f(tiefP.u.uZl, zl);
+            for (j = 0; j < 4; j++) {
+                var k = koerper[j >> 1];
+                gl.viewport((j & 1) * KACHEL, (j >> 1) * KACHEL, KACHEL, KACHEL);
+                gl.uniform4f(tiefP.u.uAchse, k.ax, k.az, 0, k.phi); gl.uniform2f(tiefP.u.uL, lam[j * 4], lam[j * 4 + 1]); gl.uniform4f(tiefP.u.uFenJ, fen[j * 4], fen[j * 4 + 1], 0, 0);
+                gl.bindVertexArray(k.vao); gl.drawArrays(gl.TRIANGLES, 0, k.n);
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.depthFunc(gl.LESS); gl.clearDepth(1);
+            gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+        }
+        /* 2. Bild */
+        var A = [leb * 0.35 * Math.sin(t * 0.11), this.ey + leb * 0.15 * Math.sin(t * 0.083 + 1), D];
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, karte); gl.bindSampler(0, sNah[0]);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, karte); gl.bindSampler(1, sNah[1]);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        [wandP, holzP].forEach(function (p) {
+            gl.useProgram(p.p);
+            gl.uniform1i(p.u.uKarte, 0); gl.uniform1i(p.u.uKarteV, 1); gl.uniform4fv(p.u.uLampe, lam); gl.uniform4fv(p.u.uFen, fen);
+            gl.uniform2f(p.u.uFenMass, FEN[0], FEN[1]); gl.uniform1f(p.u.uZl, zl); gl.uniform1f(p.u.uWeit, koerper.eine ? Math.max(1, hw / 2.2) : 1); gl.uniform1f(p.u.uSchieber, 26 - 19 * Math.min(1, dv * 5)); gl.uniform1i(p.u.uProben, R.stufe > 2 ? 12 : 22); gl.uniform2f(p.u.uHalb, hw, hh);
+        });
+        var U = holzP.u;
+        gl.uniform1i(U.uAbst, 2); gl.uniform3f(U.uAuge, A[0], A[1], A[2]); gl.uniform1f(U.uPx, 2 * hh / gl.drawingBufferHeight);
+        koerper.forEach(function (k, n) {
+            gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, k.abst);
+            gl.uniform4f(U.uAchse, k.ax, k.az, 0, k.phi); gl.uniform1f(U.uDrehung, k.phi); gl.uniform1f(U.uSaat, k.saat); gl.uniform1i(U.uErste, n * 2);
+            gl.uniform4f(U.uKegel, k.la, k.lb, k.ly, k.y); gl.uniform4f(U.uKegel2, k.xa, k.xb, 0, 0);
+            gl.bindVertexArray(k.vao); gl.drawArrays(gl.TRIANGLES, 0, k.n);
+        });
+        gl.useProgram(wandP.p); gl.uniform4fv(wandP.u.uDraht, dr);
+        gl.bindVertexArray(leer); gl.depthFunc(gl.LEQUAL); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+        gl.useProgram(drahtP.p); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+        var px = Math.max(1.5, 1.15 * R.dpr + 0.6);
+        koerper.forEach(function (k) {
+            gl.uniform3f(drahtP.u.uAuge, A[0], A[1], A[2]); gl.uniform2f(drahtP.u.uHalb, hw, hh); gl.uniform4f(drahtP.u.uDraht, k.ax, k.az, k.ay, 0);
+            gl.uniform2f(drahtP.u.uBreite, px / gl.drawingBufferWidth, px / 2); gl.uniform1f(drahtP.u.uUnten, k.ay);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        });
+        gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(null); gl.activeTexture(gl.TEXTURE0);
+    }
+};
+starten(stueck);
+})();
+</script>
+</body>
+</html>

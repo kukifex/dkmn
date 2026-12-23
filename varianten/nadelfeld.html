@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<!--
+    72 Nadelfeld - tausende Stahlnadeln, jede auf eigenem Stift; DKMN besteht nur aus ihrer Richtung und dem Licht auf dem Metall.
+    Technik: WebGL2, Nadeln in drei Hoehenlagen mit echten Schlagschatten, GGX auf zwei Schliff-Facetten je Nadel;
+    Rechnung auf der CPU: Drehmoment des Ruhefelds + Magnet + Kopplung an sechs Nachbarn (Wellengleichung mit Daempfung).
+    Schalter: ?ruhe  ?moment=1 (Magnet im Feld)  ?moment=2 (Welle laeuft durch)  ?moment=3 (nach schnellem Zug)  ?moment=4 (Auftakt)
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#8b857d">
+<title>DKMN</title>
+<style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #8b857d; overscroll-behavior: none; }
+    h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+    #bild { position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; touch-action: none; cursor: default;
+        -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; outline: none; }
+    .gl #bild { opacity: 1; }
+    #ersatz { position: fixed; inset: 0; margin: auto; width: 78%; height: 100%; fill: #e9e5de; }
+    .gl #ersatz { display: none; }
+    #marke { position: fixed; left: -11px; top: -11px; width: 20px; height: 20px; border: 1px solid #1d1a17; border-radius: 50%; opacity: 0;
+        pointer-events: none; transition: opacity .3s; }
+    #marke.an { opacity: .75; }
+    #bild:focus-visible ~ #rand { opacity: .55; }
+    #rand { position: fixed; inset: 8px; border: 1px solid #1d1a17; opacity: 0; pointer-events: none; transition: opacity .3s; }
+    footer { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; pointer-events: none;
+        padding: 0 max(24px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+        font: 400 12px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; letter-spacing: .03em; color: #1d1a17; }
+    footer a { color: inherit; text-decoration: none; pointer-events: auto; padding: 10px 14px; margin: -10px -14px; }
+    footer a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    footer a:focus-visible { outline: 1px solid currentColor; }
+</style>
+</head>
+<body>
+<h1>DKMN</h1>
+<canvas id="bild" role="img" tabindex="0" aria-label="DKMN: eine Wand aus tausenden drehbaren Stahlnadeln; die Buchstaben entstehen nur durch ihre Richtung"></canvas>
+<svg id="ersatz" viewBox="0 -1 3.635 1" aria-hidden="true"><path fill-rule="evenodd" d="M0 0H0.33C0.588 0 0.775 -0.210 0.775 -0.5C0.775 -0.790 0.588 -1 0.33 -1H0ZM0.19 -0.165H0.33C0.474 -0.165 0.578 -0.306 0.578 -0.5C0.578 -0.694 0.474 -0.835 0.33 -0.835H0.19ZM0.890 0L1.080 0L1.080 -0.31L1.190 -0.442L1.453 0L1.675 0L1.318 -0.5956L1.655 -1L1.415 -1L1.080 -0.598L1.080 -1L0.890 -1ZM1.760 0L1.940 0L1.940 -0.736L2.145 0L2.305 0L2.510 -0.736L2.510 0L2.690 0L2.690 -1L2.420 -1L2.225 -0.3L2.030 -1L1.760 -1ZM2.855 0L3.035 0L3.035 -0.66L3.430 0L3.635 0L3.635 -1L3.455 -1L3.455 -0.34L3.060 -1L2.855 -1Z"/></svg>
+<div id="marke" aria-hidden="true"></div>
+<div id="rand" aria-hidden="true"></div>
+<footer><span></span></footer>
+<script>
+(function () {
+'use strict';
+/* ---------- Buchstaben: eigene Grotesk, Versalhoehe 1, y nach oben, als Polygone ---------- */
+var SCHRIFT = (function () {
+    function bogen(p, a, b, c, d, n) {
+        for (var i = 1; i <= n; i++) {
+            var t = i / n, s = 1 - t;
+            p.push([s * s * s * a[0] + 3 * s * s * t * b[0] + 3 * s * t * t * c[0] + t * t * t * d[0],
+                s * s * s * a[1] + 3 * s * s * t * b[1] + 3 * s * t * t * c[1] + t * t * t * d[1]]);
+        }
+    }
+    function dForm(x0, xs, x1, y0, y1, k, n) {          // gerader Ruecken, rundes Ohr
+        var p = [[x0, y0], [xs, y0]], ry = (y1 - y0) / 2, m = (y0 + y1) / 2, rx = x1 - xs;
+        bogen(p, [xs, y0], [xs + rx * k, y0], [x1, m - ry * k], [x1, m], n);
+        bogen(p, [x1, m], [x1, m + ry * k], [xs + rx * k, y1], [xs, y1], n);
+        p.push([x0, y1]);
+        return p;
+    }
+    return {
+        D: { b: 0.775, w: [dForm(0, 0.33, 0.775, 0, 1, 0.58, 28), dForm(0.19, 0.33, 0.578, 0.165, 0.835, 0.58, 28).reverse()] },
+        K: { b: 0.785, w: [[[0, 0], [0.19, 0], [0.19, 0.31], [0.30, 0.442], [0.563, 0], [0.785, 0], [0.428, 0.5956], [0.765, 1], [0.525, 1], [0.19, 0.598], [0.19, 1], [0, 1]]] },
+        M: { b: 0.93, w: [[[0, 0], [0.18, 0], [0.18, 0.736], [0.385, 0], [0.545, 0], [0.75, 0.736], [0.75, 0], [0.93, 0], [0.93, 1], [0.66, 1], [0.465, 0.30], [0.27, 1], [0, 1]]] },
+        N: { b: 0.78, w: [[[0, 0], [0.18, 0], [0.18, 0.66], [0.575, 0], [0.78, 0], [0.78, 1], [0.60, 1], [0.60, 0.34], [0.205, 1], [0, 1]]] },
+        luft: { DK: 0.115, KM: 0.085, MN: 0.165 }
+    };
+})();
+/* Abstand zum Umriss, innen negativ */
+function abstand(ch, x, y) {
+    var w = SCHRIFT[ch].w, d = 1e9, innen = false;
+    for (var k = 0; k < w.length; k++) {
+        var p = w[k];
+        for (var i = 0, j = p.length - 1; i < p.length; j = i++) {
+            var ax = p[j][0], ay = p[j][1], ex = p[i][0] - ax, ey = p[i][1] - ay, wx = x - ax, wy = y - ay;
+            var t = Math.max(0, Math.min(1, (wx * ex + wy * ey) / (ex * ex + ey * ey || 1e-9)));
+            var qx = wx - ex * t, qy = wy - ey * t, q = qx * qx + qy * qy;
+            if (q < d) { d = q; }
+            if ((p[i][1] > y) !== (ay > y) && x < (ax - p[i][0]) * (y - p[i][1]) / (ay - p[i][1]) + p[i][0]) { innen = !innen; }
+        }
+    }
+    d = Math.sqrt(d);
+    return innen ? -d : d;
+}
+/* Satz: Zeilen -> Liste {ch, x, y} in Einheiten der Versalhoehe, Ursprung = Mitte des Satzes */
+function satz(zeilen, zeilenluft) {
+    var erg = { l: [], b: 0, h: zeilen.length + (zeilen.length - 1) * zeilenluft };
+    zeilen.forEach(function (z, r) {
+        var x = 0, liste = [];
+        for (var i = 0; i < z.length; i++) {
+            liste.push({ ch: z[i], x: x, y: erg.h / 2 - 1 - r * (1 + zeilenluft) });
+            x += SCHRIFT[z[i]].b + (i < z.length - 1 ? SCHRIFT.luft[z[i] + z[i + 1]] : 0);
+        }
+        erg.b = Math.max(erg.b, x);
+        liste.forEach(function (o) { o.x -= x / 2; });
+        erg.l = erg.l.concat(liste);
+    });
+    return erg;
+}
+function satzAbstand(s, x, y) {
+    var d = 1e9;
+    for (var i = 0; i < s.l.length; i++) {
+        var o = s.l[i], b = SCHRIFT[o.ch].b;
+        if (x - o.x < -1 || x - o.x > b + 1 || y - o.y < -1 || y - o.y > 2) { continue; }
+        d = Math.min(d, abstand(o.ch, x - o.x, y - o.y));
+    }
+    return d;
+}
+
+/* ---------- Rahmen: Zeichenflaeche, Eingabe, Takt, Qualitaet ---------- */
+function zufall(n) { return function () { n = (n + 0x6D2B79F5) | 0; var t = Math.imul(n ^ n >>> 15, 1 | n); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function programm(gl, v, f, attribute) {
+    function teil(art, q) {
+        var s = gl.createShader(art);
+        gl.shaderSource(s, '#version 300 es\nprecision highp float;precision highp int;\n' + q);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) { throw new Error(gl.getShaderInfoLog(s)); }
+        return s;
+    }
+    var p = gl.createProgram();
+    gl.attachShader(p, teil(gl.VERTEX_SHADER, v));
+    gl.attachShader(p, teil(gl.FRAGMENT_SHADER, f));
+    (attribute || []).forEach(function (n, i) { gl.bindAttribLocation(p, i, n); });
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) { throw new Error(gl.getProgramInfoLog(p)); }
+    var u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+    for (var i = 0; i < n; i++) { var a = gl.getActiveUniform(p, i), name = a.name.replace(/\[0\]$/, ''); u[name] = gl.getUniformLocation(p, a.name); }
+    return { p: p, u: u };
+}
+/* stueck: { kontext, init(gl), groesse(b, h), schritt(dt, t), bild(gl, t), wach() -> 0..1, gross(x, y), momente: {n: fn}, ruhe() } */
+function starten(stueck) {
+    var c = document.getElementById('bild'), marke = document.getElementById('marke'), q = location.search;
+    var gl = c.getContext('webgl2', Object.assign({ alpha: false, antialias: true, powerPreference: 'high-performance' }, stueck.kontext || {}));
+    if (!gl) { return; }
+    var R = {
+        gl: gl, b: 1, h: 1, dpr: 1, stufe: 0, t: 0, zeiger: {},
+        ruhig: !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches), fest: false
+    };
+    var moment = (q.match(/[?&]moment=(\d+)/) || [])[1], ruhe = /[?&]ruhe\b/.test(q), dprFest = +(q.match(/[?&]dpr=([\d.]+)/) || [])[1];
+    var STUFEN = [1, 0.84, 0.7, 0.6, 0.5, 0.42], letzte = 0, zeiten = [], still = 0, lauf = 0, rest = 0, tasten = null, verloren = false;
+    R.fest = ruhe || !!moment;
+
+    function groesse() {
+        R.b = Math.max(1, innerWidth); R.h = Math.max(1, innerHeight);
+        var d = dprFest || Math.min(window.devicePixelRatio || 1, 2);
+        if (!dprFest) { d = Math.min(d, Math.sqrt((stueck.pixel || 3.4e6) / (R.b * R.h))) * STUFEN[R.stufe]; }
+        R.dpr = d;
+        var w = Math.round(R.b * d), h = Math.round(R.h * d);
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    }
+    function neu(alles) {
+        groesse();
+        if (alles) { stueck.groesse(R.b, R.h, R); }
+        if (R.fest) { standbild(); } else { wecken(); }
+    }
+    function zeichnen() { if (!verloren) { gl.viewport(0, 0, c.width, c.height); stueck.bild(gl, R.t, R); } }
+    function standbild() {
+        R.t = 0; R.zeiger = {};
+        stueck.ruhe(R);
+        if (moment && stueck.momente[moment]) { stueck.momente[moment](R, rechne); }
+        zeichnen();
+    }
+    function rechne(sek, fn) {
+        var n = Math.round(sek * 120);
+        for (var i = 0; i < n; i++) { if (fn) { fn(i / 120, i / n); } R.t += 1 / 120; stueck.schritt(1 / 120, R.t, R); }
+    }
+    function wecken() { still = 0; if (!lauf && !document.hidden && !R.fest) { letzte = 0; zeiten = []; lauf = requestAnimationFrame(takt); } }
+    function takt(z) {
+        lauf = requestAnimationFrame(takt);
+        if (!letzte) { letzte = z; return; }
+        var dt = (z - letzte) / 1000, wach = stueck.wach(R), id;
+        for (id in R.zeiger) { var p = R.zeiger[id]; if (p.unten || z - p.zuletzt < 2500) { wach = 1; } }
+        if (wach < 0.05) { still += dt; } else { still = 0; }
+        if (still > 3 && dt < 0.030) { return; }                       // in Ruhe genuegen 30 Bilder
+        if (still > 3 && R.ruhig) { cancelAnimationFrame(lauf); lauf = 0; return; }
+        letzte = z;
+        if (still <= 3 && dt < 0.25) { messen(dt); }
+        rest = Math.min(rest + dt, stueck.nachholen || 0.066);
+        if (tasten) { tasteSchritt(Math.min(dt, 0.05)); }
+        while (rest >= 1 / 120) { rest -= 1 / 120; R.t += 1 / 120; stueck.schritt(1 / 120, R.t, R); }
+        zeichnen();
+    }
+    function messen(dt) {
+        zeiten.push(dt);
+        if (zeiten.length < 40) { return; }
+        var s = zeiten.slice().sort(function (a, b) { return a - b; })[26];
+        zeiten = [];
+        if (s > 0.0205 && R.stufe < STUFEN.length - 1) { R.stufe += s > 0.045 && R.stufe < 4 ? 2 : 1; groesse(); if (stueck.stufe) { stueck.stufe(R); } }
+    }
+    /* Eingabe */
+    function setze(id, x, y, unten, z) {
+        var p = R.zeiger[id];
+        if (!p) { p = R.zeiger[id] = { x: x, y: y, ax: x, ay: y, kraft: 0 }; }
+        p.x = x; p.y = y; p.unten = unten; p.zuletzt = z || performance.now(); p.weg = false;
+        wecken();
+    }
+    R.setze = setze;
+    c.addEventListener('pointerdown', function (e) {
+        if (c.setPointerCapture) { try { c.setPointerCapture(e.pointerId); } catch (x) { /* egal */ } }
+        tasten = null; marke.className = '';
+        setze(e.pointerId, e.clientX, e.clientY, true);
+        if (stueck.druck) { stueck.druck(R.zeiger[e.pointerId], R); }
+    });
+    c.addEventListener('pointermove', function (e) { setze(e.pointerId, e.clientX, e.clientY, e.buttons > 0); });
+    function los(e) {
+        var p = R.zeiger[e.pointerId];
+        if (!p) { return; }
+        if (p.unten && stueck.gelassen) { stueck.gelassen(p, R); }
+        p.unten = false;
+        if (e.pointerType !== 'mouse' || e.type !== 'pointerup') { p.weg = true; }
+        wecken();
+    }
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (n) { c.addEventListener(n, los); });
+    ['touchstart', 'touchmove', 'gesturestart', 'dblclick', 'contextmenu'].forEach(function (n) { c.addEventListener(n, function (e) { e.preventDefault(); }, { passive: false }); });
+    var RICHT = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    c.addEventListener('keydown', function (e) {
+        if (RICHT[e.key]) {
+            if (!tasten) { tasten = { x: R.b / 2, y: R.h / 2, an: {} }; }
+            tasten.an[e.key] = true; e.preventDefault(); wecken();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            stueck.gross(tasten ? tasten.x : R.b / 2, tasten ? tasten.y : R.h / 2, R); wecken();
+        } else if (e.key === 'Escape') { tasten = null; marke.className = ''; if (R.zeiger.taste) { R.zeiger.taste.weg = true; } }
+    });
+    c.addEventListener('keyup', function (e) { if (tasten) { delete tasten.an[e.key]; } });
+    c.addEventListener('blur', function () { tasten = null; marke.className = ''; if (R.zeiger.taste) { R.zeiger.taste.weg = true; } });
+    function tasteSchritt(dt) {
+        var k, geht = false, v = Math.max(R.b, R.h) * 0.42 * dt;
+        for (k in tasten.an) { tasten.x += RICHT[k][0] * v; tasten.y += RICHT[k][1] * v; geht = true; }
+        tasten.x = Math.max(0, Math.min(R.b, tasten.x)); tasten.y = Math.max(0, Math.min(R.h, tasten.y));
+        if (geht) { setze('taste', tasten.x, tasten.y, false); marke.className = 'an'; }
+        marke.style.transform = 'translate(' + tasten.x + 'px,' + tasten.y + 'px)';
+    }
+    /* Lebenslauf der Seite */
+    var warte = 0;
+    addEventListener('resize', function () { clearTimeout(warte); warte = setTimeout(function () { neu(true); }, 60); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) { cancelAnimationFrame(lauf); lauf = 0; } else { wecken(); } });
+    c.addEventListener('webglcontextlost', function (e) { e.preventDefault(); verloren = true; cancelAnimationFrame(lauf); lauf = 0; });
+    c.addEventListener('webglcontextrestored', function () { verloren = false; stueck.init(gl, R); neu(true); });
+    groesse();
+    stueck.init(gl, R);
+    stueck.groesse(R.b, R.h, R);
+    document.documentElement.className = 'gl';
+    if (R.fest) { standbild(); } else { if (R.ruhig) { stueck.ruhe(R); } else if (stueck.auftakt) { stueck.auftakt(R); } wecken(); }
+}
+/* ---------- 72 Nadelfeld ---------- */
+var N = 0, spalten = 0, reihen = 0, g = 10, H = 300;
+var innen, px, py, ruheW, dev, vel, dreh, lage, rang, puffer, statisch, ringe = [], feldAn = 1;
+var wandP, nadelP, texO, texW, zeilen = 1, grenzen = [0, 0, 0, 0];
+
+var LICHT = `
+uniform vec2 uB; uniform vec4 uLampe; uniform float uDpr;
+const float PI=3.14159265;
+float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+vec3 anzeige(vec3 c){c=c/(1.+max(c-.72,0.)*.55);return pow(clamp(c,0.,1.),vec3(1./2.2));}
+float einfall(vec2 p){vec3 l=vec3(uLampe.xy-p,uLampe.z);float r=dot(l,l);return uLampe.w*l.z/(r*sqrt(r));}
+`;
+var WAND_V = `out vec2 vP;uniform vec2 uB;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.;vP=vec2(p.x,1.-p.y)*uB;gl_Position=vec4(p*2.-1.,0,1);}`;
+var WAND_F = LICHT + `in vec2 vP;out vec4 o;
+float rausch(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+void main(){
+    float e=einfall(vP);
+    float korn=rausch(vP*.9)*.5+rausch(vP*.33)*.3+rausch(vP*.05)*.2;
+    vec3 c=vec3(.215,.199,.180)*(.93+.14*korn)*(e*vec3(1.05,1.,.93)+vec3(.115,.12,.13));
+    c=anzeige(c);
+    o=vec4(c+(hash(gl_FragCoord.xy)-.5)/200.,1);
+}`;
+var NADEL_V = LICHT + `
+uniform highp sampler2D uOrte,uWinkel; uniform int uErste;
+uniform vec2 uMass; uniform int uArt;
+const int E6[6]=int[6](0,1,2,2,1,3);
+out vec2 vQ; flat out float vStift; out vec3 vA; out vec3 vB; flat out float vHoehe;
+/* GGX, laengs gebuerstet: quer zur Nadel breiter Glanz */
+vec3 metall(vec3 n,vec3 t,vec3 l,vec3 v,float e){
+    vec3 b=cross(n,t),h=normalize(l+v);
+    float nl=max(dot(n,l),0.),nv=max(dot(n,v),.05),nh=max(dot(n,h),0.),vh=max(dot(v,h),0.);
+    float ax=.17,ay=.36,th=dot(t,h)/ax,bh=dot(b,h)/ay,d=th*th+bh*bh+nh*nh;
+    float D=1./(PI*ax*ay*d*d);
+    float G=.5/(nl*sqrt(.08+.92*nv*nv)+nv*sqrt(.08+.92*nl*nl)+1e-4);
+    vec3 F0=vec3(.60,.585,.565),F=F0+(1.-F0)*pow(1.-vh,5.);
+    vec3 r=reflect(-v,n);
+    /* Umgebung: helle Seite links oben, dunkler Raum rechts unten */
+    float s=smoothstep(-.35,.95,dot(r,normalize(vec3(-.62,-.66,.42))));
+    vec3 u=mix(vec3(.040,.042,.047),vec3(.60,.585,.56),s*s);
+    return min(D*G*F*nl*e*5.2,vec3(3.))+u*F*(.30+.60*e);
+}
+void main(){
+    int nr=uErste+gl_VertexID/6,ec=E6[gl_VertexID%6];ivec2 tx=ivec2(nr&511,nr>>9);
+    vec4 aOrt=texelFetch(uOrte,tx,0);
+    vec2 e=vec2(ec&1,ec>>1)*2.-1.;
+    float w=texelFetch(uWinkel,tx,0).r,h=aOrt.z,rand=uArt==0?uMass.y*1.6+h*.35:1.2/uDpr;
+    vec2 t=vec2(cos(w),sin(w)),q=vec2(-t.y,t.x);
+    vQ=e*(uMass+rand);
+    vec2 p=aOrt.xy;
+    vec3 l=vec3(uLampe.xy-p,uLampe.z);
+    if(uArt==0){p-=l.xy/l.z*h;}
+    p+=t*vQ.x+q*vQ.y;
+    gl_Position=vec4(p/uB*vec2(2,-2)+vec2(-1,1),0,1);
+    vStift=aOrt.w;vHoehe=h;
+    if(uArt==1){
+        l=normalize(vec3(uLampe.xy-p,uLampe.z));
+        vec3 v=normalize(vec3((uB*.5-p),uB.y*1.9+uB.x*.4));
+        float en=einfall(p),k=.50;
+        vec3 T=vec3(t,0),n1=normalize(vec3(-q*k*-1.,1.)),n2=normalize(vec3(-q*k,1.));
+        float neig=e.x*.06;
+        n1=normalize(n1+T*neig);n2=normalize(n2+T*neig);
+        float glanz=.86+.28*aOrt.w;
+        vA=metall(n1,T,l,v,en)*glanz;vB=metall(n2,T,l,v,en)*glanz;
+    }else{vA=vB=vec3(0);}
+}`;
+var NADEL_F = LICHT + `
+in vec2 vQ; flat in float vStift; in vec3 vA; in vec3 vB; flat in float vHoehe; out vec4 o;
+uniform vec2 uMass; uniform int uArt;
+void main(){
+    float s=abs(vQ.x)/uMass.x,b=uMass.y*(1.-s*.93)*step(s,1.);
+    if(uArt==0){
+        float w=.7+vHoehe*.22;
+        float d=abs(vQ.y)-uMass.y*max(0.,1.-s);
+        float a=(1.-smoothstep(-w,w,d))*(1.-smoothstep(.72,1.12,s));
+        o=vec4(0,0,0,a*.40);return;
+    }
+    float r=length(vQ),stift=uMass.y*1.18;
+    float a=clamp((b-abs(vQ.y))*uDpr+.5,0.,1.)*clamp((uMass.x-abs(vQ.x))*uDpr+.5,0.,1.);
+    float kante=clamp(vQ.y*uDpr*.9+.5,0.,1.);
+    vec3 c=mix(vB,vA,kante);
+    /* Stift in der Mitte: kleine polierte Kuppe */
+    float m=clamp((stift-r)*uDpr+.5,0.,1.);
+    vec2 n=vQ/stift;
+    c=mix(c,c*.55+.05,m*.8);
+    a=max(a,m);
+    o=vec4(anzeige(c)*a,a);
+}`;
+
+var stueck = {
+    nachholen: 0.13,
+    kontext: { antialias: false, premultipliedAlpha: false },
+    init: function (gl) {
+        wandP = programm(gl, WAND_V, WAND_F);
+        nadelP = programm(gl, NADEL_V, NADEL_F);
+        // Nadeln stehen in Texturen und werden im Vertexshader gelesen: auf schwachen Geraeten schneller als Mini-Instanzen
+        texO = gl.createTexture(); texW = gl.createTexture();
+        [texO, texW].forEach(function (t) {
+            gl.bindTexture(gl.TEXTURE_2D, t);
+            [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER].forEach(function (p) { gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST); });
+            [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T].forEach(function (p) { gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE); });
+        });
+        this.leer = gl.createVertexArray();
+        gl.disable(gl.DEPTH_TEST);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    },
+    groesse: function (b, h, R) {
+        var gl = R.gl, s1 = satz(['DKMN'], 0), s2 = satz(['DK', 'MN'], 0.2);
+        var h1 = Math.min(b * 0.82 / s1.b, h * 0.5), h2 = Math.min(b * 0.80 / s2.b, h * 0.74 / s2.h);
+        var s = h1 >= h2 ? s1 : s2;
+        H = Math.max(h1, h2);
+        g = Math.max(6.4, H / 28);
+        var gy = g * 0.866, z = zufall(72), i, r, k, rand = Math.max(22, Math.min(b, h) * 0.05), unten = Math.max(56, rand);
+        spalten = Math.floor((b - 2 * rand) / g) + 2; reihen = Math.floor((h - rand - unten) / gy) + 3; N = spalten * reihen;
+        px = new Float32Array(N); py = new Float32Array(N); ruheW = new Float32Array(N); dev = new Float32Array(N);
+        vel = new Float32Array(N); dreh = new Float32Array(N); lage = new Uint8Array(N); rang = new Int32Array(N);
+        zeilen = Math.ceil(N / 512); puffer = new Float32Array(zeilen * 512); innen = new Uint8Array(N); statisch = new Float32Array(zeilen * 2048);
+        var mx = b / 2, my = (rand + h - unten) / 2;
+        for (r = 0; r < reihen; r++) {
+            for (k = 0; k < spalten; k++) {
+                i = r * spalten + k;
+                px[i] = b / 2 + (k - (spalten - 1) / 2 + ((r & 1) ? 0.25 : -0.25)) * g + (z() - 0.5) * g * 0.07;
+                py[i] = my + (r - (reihen - 1) / 2) * gy + (z() - 0.5) * g * 0.07;
+                var d = satzAbstand(s, (px[i] - mx) / H, -(py[i] - my) / H) * H;
+                // Das Ruhefeld folgt dem Licht: aussen zeigen die Nadeln zur Lampe, in den Buchstaben stehen sie quer dazu
+                var licht = Math.atan2(py[i] + 0.75 * h, px[i] + 0.42 * b) * 0.8 + 0.8 * 0.2;
+                ruheW[i] = licht - (d < 0 ? Math.PI / 2 : 0) + (z() + z() + z() - 1.5) * 0.085;
+                innen[i] = d < 0 ? 1 : 0;
+                lage[i] = ((k - (r >> 1)) % 3 + 3 + r * 2) % 3;        // Dreifaerbung: Nachbarn nie auf gleicher Hoehe
+            }
+        }
+        var n = 0;
+        for (var e = 0; e < 3; e++) {
+            grenzen[e] = n;
+            for (i = 0; i < N; i++) {
+                if (lage[i] === e && px[i] > 0) {
+                    var rd = (i / spalten) | 0, ks = i % spalten;
+                    if (rd === 0 || rd === reihen - 1 || ks === 0 || ks === spalten - 1) { rang[i] = -1; continue; }
+                    rang[i] = n;
+                    statisch[n * 4] = px[i]; statisch[n * 4 + 1] = py[i];
+                    statisch[n * 4 + 2] = g * (0.20 + 0.16 * e); statisch[n * 4 + 3] = z();
+                    n++;
+                }
+            }
+        }
+        grenzen[3] = n;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, texO); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 512, zeilen, 0, gl.RGBA, gl.FLOAT, statisch);
+        gl.bindTexture(gl.TEXTURE_2D, texW); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 512, zeilen, 0, gl.RED, gl.FLOAT, puffer);
+        feldAn = 1; ringe = [];
+    },
+    ruhe: function () { dev.fill(0); vel.fill(0); ringe = []; feldAn = 1; },
+    auftakt: function () {
+        // Das Feld wird eingeschaltet: alle Nadeln haengen erst gleich, dann drehen die Buchstaben heraus
+        for (var i = 0; i < N; i++) { dev[i] = innen[i] ? 1.42 + 0.1 * (px[i] / g % 1) : 0; }
+        feldAn = 0;
+    },
+    schritt: function (dt, t, R) {
+        var i, r, k, m = [], id, p, q;
+        feldAn = Math.min(1, feldAn + dt / 0.45);
+        for (id in R.zeiger) {
+            p = R.zeiger[id];
+            var a = 1 - Math.exp(-dt * 11);
+            p.ax += (p.x - p.ax) * a; p.ay += (p.y - p.ay) * a;
+            var alt = performance.now() - p.zuletzt, soll = p.weg ? 0 : p.unten ? 1.7 : (R.fest || alt < 1800) ? 1 : 0;
+            p.kraft += (soll - p.kraft) * (1 - Math.exp(-dt * (soll > p.kraft ? 9 : 1.6)));
+            if (p.weg && p.kraft < 0.01) { delete R.zeiger[id]; continue; }
+            if (p.kraft > 0.004) { m.push(p.ax, p.ay, p.kraft); }
+        }
+        var steif = 30, koppel = 560, zaeh = 24, reib = R.ruhig ? 9 : 2.3, rad = H * 0.46, rad2 = rad * rad, S = 640;
+        var sp = spalten, an = feldAn * feldAn;
+        for (r = 0; r < ringe.length; r++) { ringe[r].t += dt; }
+        // Kopplung: Mittel der sechs Nachbarn minus eigener Wert
+        for (r = 1; r < reihen - 1; r++) {
+            var v = (r & 1) ? 0 : -1;
+            for (k = 1; k < sp - 1; k++) {
+                i = r * sp + k;
+                q = dev[i];
+                var nb = (dev[i - 1] + dev[i + 1] + dev[i - sp + v] + dev[i - sp + v + 1] + dev[i + sp + v] + dev[i + sp + v + 1]) / 6 - q;
+                var nv = (vel[i - 1] + vel[i + 1] + vel[i - sp + v] + vel[i - sp + v + 1] + vel[i + sp + v] + vel[i + sp + v + 1]) / 6 - vel[i];
+                dreh[i] = koppel * nb + zaeh * nv - (steif * Math.sin(q) + 3 * q) * an - reib * vel[i];
+            }
+        }
+        for (var j = 0; j < m.length; j += 3) {
+            for (i = 0; i < N; i++) {
+                var x = m[j] - px[i], y = m[j + 1] - py[i], d2 = x * x + y * y, f = 1 / (1 + d2 / rad2);
+                if (f < 0.07) { continue; }
+                // Drehmoment = Nadel x Feld des Magneten (Sinus des Winkels, ohne atan)
+                var w = ruheW[i] + dev[i], c = Math.cos(w), s = Math.sin(w), l = Math.sqrt(d2) + g * 0.8;
+                dreh[i] += m[j + 2] * f * f * (S * (c * y - s * x) / l - 9 * vel[i]);   // Wirbelstrom bremst nahe am Magneten
+            }
+        }
+        for (r = 0; r < ringe.length; r++) {
+            var o = ringe[r], front = o.t * o.v, br = H * 0.22;
+            for (i = 0; i < N; i++) {
+                var dx = px[i] - o.x, dy = py[i] - o.y, e = (Math.sqrt(dx * dx + dy * dy) - front) / br;
+                if (e > -2 && e < 2) { dreh[i] += o.k * Math.exp(-e * e * 2) * Math.exp(-o.t * 0.35); }
+            }
+            if (o.t > 4) { ringe.splice(r--, 1); }
+        }
+        for (i = 0; i < N; i++) { if (rang[i] >= 0) { vel[i] += dreh[i] * dt; dev[i] += vel[i] * dt; } }
+        // Der unsichtbare Rand schwingt frei mit, damit Wellen auslaufen statt zurueckzuschlagen
+        for (k = 0; k < sp; k++) { dev[k] = dev[k + sp] * 0.9; dev[N - 1 - k] = dev[N - 1 - k - sp] * 0.9; }
+        for (r = 0; r < reihen; r++) { dev[r * sp] = dev[r * sp + 1] * 0.9; dev[r * sp + sp - 1] = dev[r * sp + sp - 2] * 0.9; }
+        this.unruhe = 0;
+        for (i = 0; i < N; i += 37) { this.unruhe = Math.max(this.unruhe, Math.abs(vel[i]), Math.abs(dev[i]) * 0.5); }
+    },
+    wach: function () { return ringe.length ? 1 : this.unruhe || 0; },
+    druck: function () { },
+    gelassen: function (p) { ringe.push({ x: p.x, y: p.y, t: 0, v: H * 3.0, k: 60 }); if (ringe.length > 5) { ringe.shift(); } },
+    gross: function (x, y) { ringe.push({ x: x, y: y, t: 0, v: H * 2.6, k: 150 }); if (ringe.length > 5) { ringe.shift(); } },
+    momente: {
+        4: function (R, rechne) { stueck.auftakt(); rechne(0.36); },
+        1: function (R, rechne) {
+            var b = R.b, h = R.h;
+            rechne(1.6, function (s, a) { R.setze('m', b * (0.80 - 0.26 * a), h * (0.86 - 0.40 * a), false); });
+        },
+        2: function (R, rechne) { stueck.gross(R.b * 0.5, R.h * 0.5); rechne(0.85); },
+        3: function (R, rechne) {
+            var b = R.b, h = R.h;
+            rechne(0.55, function (s, a) { R.setze('m', b * (0.02 + 0.80 * a), h * (0.40 + 0.18 * Math.sin(a * 5)), true); });
+        }
+    },
+    bild: function (gl, t, R) {
+        var b = R.b, h = R.h, i, m = Math.max(b, h);
+        // sehr langsames, unregelmaessiges Atmen des Ruhefelds
+        var leben = R.fest || R.ruhig ? 0 : 0.045;
+        for (i = 0; i < N; i++) {
+            if (rang[i] < 0) { continue; }
+            puffer[rang[i]] = ruheW[i] + dev[i] + (leben ? leben * Math.sin(px[i] * 0.0061 + t * 0.31 + 1.7 * Math.sin(py[i] * 0.0043 - t * 0.17)) * Math.sin(t * 0.23 + py[i] * 0.0037) : 0);
+        }
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texW); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, zeilen, gl.RED, gl.FLOAT, puffer);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texO);
+        var lx = -0.42 * b + (leben ? b * 0.05 * Math.sin(t * 0.13) : 0), ly = -0.75 * h, lz = 0.74 * m, r0 = Math.sqrt(Math.pow(b * 0.86, 2) + Math.pow(h * 1.15, 2) + lz * lz);
+        var kraft = r0 * r0 * r0 / lz * 0.92;
+        [wandP, nadelP].forEach(function (p) {
+            gl.useProgram(p.p);
+            gl.uniform2f(p.u.uB, b, h); gl.uniform4f(p.u.uLampe, lx, ly, lz, kraft); gl.uniform1f(p.u.uDpr, R.dpr);
+        });
+        gl.disable(gl.BLEND);
+        gl.useProgram(wandP.p); gl.bindVertexArray(this.leer); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.enable(gl.BLEND);
+        gl.useProgram(nadelP.p);
+        gl.uniform1i(nadelP.u.uOrte, 0); gl.uniform1i(nadelP.u.uWinkel, 1);
+        gl.uniform2f(nadelP.u.uMass, g * 0.84, Math.max(1.1, g * 0.125));
+        for (i = 0; i < 3; i++) {
+            gl.uniform1i(nadelP.u.uErste, grenzen[i]);
+            for (var a = 0; a < 2; a++) { gl.uniform1i(nadelP.u.uArt, a); gl.drawArrays(gl.TRIANGLES, 0, (grenzen[i + 1] - grenzen[i]) * 6); }
+        }
+        gl.bindVertexArray(null);
+    }
+};
+starten(stueck);
+})();
+</script>
+</body>
+</html>

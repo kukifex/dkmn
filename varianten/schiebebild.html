@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#d5ebde">
+<title>DKMN zum Schieben</title>
+<style>
+    /* DKMN, Schiebebild.
+       Idee: Das Monogramm DKMN liegt zerschoben in einem Rahmen. Erst wenn die Linien sich treffen, steht die Adresse da.
+       Schrift: Tw Cen MT (Ersatz: Futura auf dem iPhone, Jost/Roboto auf Android). */
+    :root { --gruen: #1f6b4a; --tief: #103d2a; --mint: #d5ebde; --linie: #d6f2e2; --rand: clamp(18px, 4vw, 56px); }
+    * { box-sizing: border-box; }
+    html { background: var(--mint); -webkit-text-size-adjust: 100%; }
+    body {
+        margin: 0; min-height: 100dvh; color: var(--tief); background: var(--mint);
+        font: 20px/1.3 'Tw Cen MT', Futura, 'Century Gothic', Jost, Roboto, sans-serif;
+        display: grid; justify-content: center; align-content: center;
+        padding: max(var(--rand), env(safe-area-inset-top)) var(--rand) max(var(--rand), env(safe-area-inset-bottom));
+        --b: min(100dvh - 2 * var(--rand), 58vw);
+        grid-template-columns: var(--b) minmax(250px, 330px); column-gap: clamp(28px, 5vw, 80px); grid-template-rows: 1fr auto;
+        grid-template-areas: "tafel satz" "tafel stand";
+    }
+    h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+
+    .tafel { grid-area: tafel; width: var(--b); height: var(--b); padding: 2.2%; background: var(--tief); border-radius: 2.4%; box-shadow: inset 0 3px 10px #0007; }
+    .feld { position: relative; width: 100%; height: 100%; }
+    .teil {
+        position: absolute; left: 0; top: 0; width: 33.3334%; height: 33.3334%; margin: 0; padding: 0; border: 0; background: none;
+        transform: translate(calc(var(--x) * 100%), calc(var(--y) * 100%)); transition: transform .19s cubic-bezier(.3, .7, .3, 1);
+        cursor: pointer; touch-action: none; -webkit-tap-highlight-color: transparent;
+    }
+    .teil.zieht { transition: none; z-index: 2; }
+    .platte {
+        position: absolute; inset: 1.4%; overflow: hidden; border-radius: 3.2%; background: linear-gradient(155deg, #2c8860, var(--gruen) 45%, #1a5e40);
+        box-shadow: 0 2px 3px #0006; transition: inset .7s .1s, border-radius .7s .1s, box-shadow .7s;
+    }
+    .platte::after {
+        content: ''; position: absolute; inset: 0; border-radius: inherit; transition: opacity .7s;
+        box-shadow: inset 0 2px 1px #ffffff59, inset 2px 0 1px #ffffff1f, inset 0 -3px 3px #00000059;
+    }
+    .platte svg { display: block; width: 100%; height: 100%; }
+    .letztes { opacity: 0; pointer-events: none; transition: opacity .7s .1s; }
+    .fertig .letztes { opacity: 1; }
+    .fertig .platte { inset: -.2px; border-radius: 0; box-shadow: none; background: var(--gruen); }
+    .fertig .platte::after { opacity: 0; }
+    .fertig .teil { cursor: default; }
+    /* deckt die Fugen zu, sobald das Bild stimmt */
+    .ganz { position: absolute; inset: 0; width: 100%; height: 100%; background: var(--gruen); opacity: 0; pointer-events: none; transition: opacity .5s .7s; }
+    .fertig .ganz { opacity: 1; z-index: 3; }
+
+    .satz { grid-area: satz; margin: 0; font-size: clamp(28px, 2.9vw, 42px); line-height: 1.08; text-wrap: balance; }
+    .satz a { display: inline-block; margin-top: .5em; color: inherit; text-decoration-thickness: 2px; text-underline-offset: .16em; }
+    .satz small { display: block; font-size: 18px; margin-top: .3em; }
+    .stand { grid-area: stand; }
+    .zahl { display: block; font-size: clamp(110px, 13vw, 190px); line-height: .8; font-weight: 400; letter-spacing: -.03em; margin-left: -.03em; font-variant-numeric: tabular-nums; }
+    .zahl + p { margin: 14px 0 22px; }
+    .knoepfe { display: flex; flex-wrap: wrap; gap: 12px; }
+    .knoepfe button {
+        min-height: 52px; padding: 0 24px; border: 2px solid var(--tief); border-radius: 0; font: inherit; font-size: 21px; cursor: pointer;
+        color: var(--tief); background: transparent; touch-action: manipulation;
+    }
+    .knoepfe .haupt { background: var(--tief); color: var(--linie); }
+    .entwurf { margin: 22px 0 0; font-size: 16px; }
+    :focus { outline: none; }
+    :focus-visible { outline: 3px solid var(--tief); outline-offset: 4px; }
+    .teil:focus-visible { outline: none; }
+    .teil:focus-visible .platte { outline: 4px solid #fff; outline-offset: -8px; }
+
+    @media (max-aspect-ratio: 1/1) {
+        body {
+            --b: min(100vw - 2 * var(--rand), 100dvh - 400px);
+            grid-template-columns: var(--b); grid-template-rows: auto auto auto; align-content: space-evenly; row-gap: 22px;
+            grid-template-areas: "satz" "tafel" "stand";
+        }
+        .satz { min-height: 2.9em; font-size: clamp(28px, 5vw, 42px); }
+        .satz small { display: inline; margin-left: .5em; }
+        .stand { display: grid; grid-template-columns: auto 1fr; column-gap: 24px; align-items: end; }
+        .zahl { font-size: clamp(84px, 16vw, 130px); min-width: 1.02em; }
+        .zahl + p { margin: 0; }
+        .knoepfe { grid-column: 1 / -1; margin-top: 18px; }
+        .knoepfe button { flex: 1; }
+        .entwurf { grid-column: 1 / -1; margin-top: 14px; }
+    }
+    @media (prefers-reduced-motion: reduce) { .teil, .platte, .platte::after, .letztes, .ganz { transition: none; } }
+</style>
+</head>
+<body>
+<h1 translate="no">DKMN</h1>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+        <!-- D oben links, K oben rechts, M unten links, N unten rechts: M und N teilen sich den Stamm -->
+        <path id="weg" d="M44 44V132H72A44 44 0 0 0 72 44ZM150 44V132M256 44 150 91 256 132M44 256V168L97 232 150 168 256 256V168M150 168V256"/>
+        <g id="bild" fill="none" stroke-linejoin="round" stroke-linecap="round">
+            <rect x="12" y="12" width="276" height="276" stroke="#d6f2e2" stroke-width="1.6"/>
+            <rect x="17" y="17" width="266" height="266" stroke="#d6f2e2" stroke-width=".7"/>
+            <use href="#weg" stroke="#d6f2e2" stroke-width="17"/>
+            <use href="#weg" stroke="#1f6b4a" stroke-width="12.6"/>
+            <use href="#weg" stroke="#d6f2e2" stroke-width="5.4"/>
+        </g>
+    </defs>
+</svg>
+<p class="satz" id="satz" aria-live="polite">Schieb die Teile, bis die Linien sich treffen.</p>
+<div class="tafel" id="tafel"><div class="feld" id="feld" role="group" aria-label="Schiebebild, acht Teile. Mit Tab ein Teil wählen und mit Enter schieben, oder die Pfeiltasten benutzen."><svg class="ganz" aria-hidden="true" viewBox="0 0 300 300"><use href="#bild"/></svg></div></div>
+<div class="stand">
+    <span class="zahl" id="zahl">0</span>
+    <p><span id="wort">Züge</span><br><span id="weg-text">&nbsp;</span></p>
+    <div class="knoepfe">
+        <button class="haupt" type="button" id="mischen">Mischen</button>
+        <button type="button" id="vor">Vormachen</button>
+    </div>
+    <p class="entwurf"></p>
+</div>
+<script>
+(function () {
+    'use strict';
+    var LUECKE = 8, ZIEL = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    var $ = function (id) { return document.getElementById(id); };
+    var feld = $('feld'), teile = [], platz, zuege = 0, kurz = null, vorfuehren = 0, geholfen = false;
+
+    for (var i = 0; i < 9; i++) (function (nr) {
+        var b = document.createElement(nr === LUECKE ? 'div' : 'button');
+        b.className = 'teil' + (nr === LUECKE ? ' letztes' : '');
+        if (nr !== LUECKE) b.type = 'button'; else b.setAttribute('aria-hidden', 'true');
+        b.innerHTML = '<span class="platte"><svg aria-hidden="true" viewBox="' + (nr % 3 * 100) + ' ' + (Math.floor(nr / 3) * 100) +
+            ' 100 100"><use href="#bild"/></svg></span>';
+        feld.insertBefore(b, feld.lastElementChild); teile.push(b);
+        if (nr !== LUECKE) ziehbar(b, nr);
+    }(i));
+
+    /* platz[stelle] = Nummer des Teils, das dort liegt */
+    function nachbarn(p) {
+        var r = [], x = p % 3, y = Math.floor(p / 3);
+        if (x > 0) r.push(p - 1); if (x < 2) r.push(p + 1); if (y > 0) r.push(p - 3); if (y < 2) r.push(p + 3);
+        return r;
+    }
+    function geloest(z) { return z.every(function (t, p) { return t === p; }); }
+    function zeige() {
+        var fertig = geloest(platz);
+        platz.forEach(function (t, p) {
+            teile[t].style.setProperty('--x', p % 3); teile[t].style.setProperty('--y', Math.floor(p / 3));
+            if (t !== LUECKE) {
+                teile[t].setAttribute('aria-label', 'Teil ' + (t + 1) + ', liegt in Reihe ' + (Math.floor(p / 3) + 1) + ', Spalte ' + (p % 3 + 1));
+            }
+        });
+        $('tafel').classList.toggle('fertig', fertig);
+        $('zahl').textContent = zuege; $('wort').textContent = zuege === 1 ? 'Zug' : 'Züge';
+        $('weg-text').textContent = kurz ? 'kürzester Weg: ' + kurz : '\u00a0';
+        $('vor').textContent = vorfuehren ? 'Anhalten' : 'Vormachen';
+        $('vor').hidden = fertig;
+        satz(fertig);
+        try { localStorage.setItem('dkmn29', JSON.stringify({ p: platz, z: zuege, k: kurz, g: geholfen })); } catch (e) { /* ohne Speicher geht es auch */ }
+    }
+    var letzterSatz = false;
+    function satz(fertig) {
+        if (fertig === letzterSatz) return;
+        letzterSatz = fertig;
+        var s = $('satz');
+        if (!fertig) { s.textContent = 'Schieb die Teile, bis die Linien sich treffen.'; return; }
+        s.textContent = geholfen ? 'Jetzt treffen sie sich.' : 'Sie treffen sich.';
+    }
+    /* Alle Teile zwischen der Stelle und der Lücke rücken mit (nur in derselben Reihe oder Spalte). */
+    function schiebe(p) {
+        var g = platz.indexOf(LUECKE), schritt;
+        if (geloest(platz) || p === g) return false;
+        if (Math.floor(p / 3) === Math.floor(g / 3)) schritt = p > g ? 1 : -1;
+        else if (p % 3 === g % 3) schritt = p > g ? 3 : -3;
+        else return false;
+        while (g !== p) { platz[g] = platz[g + schritt]; g += schritt; platz[g] = LUECKE; zuege++; }
+        zeige();
+        return true;
+    }
+
+    /* ---------- Kürzester Weg (A* mit Manhattan-Abstand) ---------- */
+    function abstand(z) {
+        var s = 0;
+        for (var p = 0; p < 9; p++) if (z[p] !== LUECKE) s += Math.abs(p % 3 - z[p] % 3) + Math.abs(Math.floor(p / 3) - Math.floor(z[p] / 3));
+        return s;
+    }
+    function loese(start) {
+        var h0 = abstand(start), eimer = [], beste = {}, f = h0;
+        beste[start.join('')] = 0;
+        eimer[f] = [{ z: start, g: 0, v: null, p: -1 }];
+        while (f < 64) {
+            var liste = eimer[f];
+            if (!liste || !liste.length) { f++; continue; }
+            var k = liste.pop();
+            if (beste[k.z.join('')] < k.g) continue;
+            if (geloest(k.z)) { var weg = []; while (k.v) { weg.unshift(k.p); k = k.v; } return weg; }
+            var g = k.z.indexOf(LUECKE);
+            nachbarn(g).forEach(function (p) {
+                var z = k.z.slice(); z[g] = z[p]; z[p] = LUECKE;
+                var s = z.join('');
+                if (beste[s] !== undefined && beste[s] <= k.g + 1) return;
+                beste[s] = k.g + 1;
+                var nf = k.g + 1 + abstand(z);
+                (eimer[nf] = eimer[nf] || []).push({ z: z, g: k.g + 1, v: k, p: p });
+            });
+        }
+        return null;
+    }
+    /* Lösbar ist eine Lage nur bei gerader Zahl von Vertauschungen (3 Spalten, Lücke zählt nicht mit). */
+    function loesbar(z) {
+        var n = 0, o = z.filter(function (t) { return t !== LUECKE; });
+        for (var a = 0; a < 8; a++) for (var b = a + 1; b < 8; b++) if (o[a] > o[b]) n++;
+        return n % 2 === 0;
+    }
+    function mische() {
+        halt();
+        var z, weg;
+        do {
+            z = ZIEL.slice();
+            for (var a = 8; a > 0; a--) { var b = Math.floor(Math.random() * (a + 1)), t = z[a]; z[a] = z[b]; z[b] = t; }
+            weg = loesbar(z) ? loese(z) : null;
+        } while (!weg || weg.length < 14);
+        platz = z; zuege = 0; kurz = weg.length; geholfen = false;
+        zeige();
+    }
+
+    /* ---------- Vormachen ---------- */
+    function halt() { clearTimeout(vorfuehren); vorfuehren = 0; }
+    function vormachen() {
+        if (vorfuehren) { halt(); zeige(); return; }
+        var weg = loese(platz); geholfen = true;
+        (function weiter() {
+            if (!weg.length) { halt(); zeige(); return; }
+            vorfuehren = setTimeout(weiter, 430);
+            schiebe(weg.shift());
+            if (geloest(platz)) { halt(); zeige(); }
+        }());
+    }
+
+    /* ---------- Finger und Maus: Teil folgt der Bewegung, Tippen genügt auch ---------- */
+    function ziehbar(b, nr) {
+        var von = null, warZug = false;
+        b.addEventListener('pointerdown', function (e) {
+            warZug = false;
+            if (e.button || geloest(platz)) return;
+            var p = platz.indexOf(nr), g = platz.indexOf(LUECKE);
+            if (nachbarn(p).indexOf(g) < 0) return;
+            von = { x: e.clientX, y: e.clientY, p: p, dx: g % 3 - p % 3, dy: Math.floor(g / 3) - Math.floor(p / 3), a: 0, w: b.offsetWidth };
+            b.setPointerCapture(e.pointerId);
+        });
+        b.addEventListener('pointermove', function (e) {
+            if (!von) return;
+            var a = ((e.clientX - von.x) * von.dx + (e.clientY - von.y) * von.dy) / von.w;
+            von.a = Math.max(0, Math.min(1, a));
+            if (von.a > .04) { warZug = true; b.classList.add('zieht'); }
+            if (!warZug) return;
+            b.style.setProperty('--x', von.p % 3 + von.dx * von.a); b.style.setProperty('--y', Math.floor(von.p / 3) + von.dy * von.a);
+        });
+        function los() {
+            if (!von) return;
+            var v = von; von = null; b.classList.remove('zieht');
+            if (!warZug) return;
+            if (v.a > .3) { halt(); schiebe(v.p); } else zeige();
+        }
+        b.addEventListener('pointerup', los); b.addEventListener('pointercancel', los);
+        b.addEventListener('click', function () {
+            if (warZug) { warZug = false; return; }
+            halt(); if (!schiebe(platz.indexOf(nr))) zeige();
+        });
+    }
+    document.addEventListener('keydown', function (e) {
+        var d = { ArrowLeft: 1, ArrowRight: -1, ArrowUp: 3, ArrowDown: -3 }[e.key];
+        if (!d || e.ctrlKey || e.metaKey || e.altKey) return;
+        var g = platz.indexOf(LUECKE), p = g + d;
+        e.preventDefault();
+        if (p < 0 || p > 8 || (Math.abs(d) === 1 && Math.floor(p / 3) !== Math.floor(g / 3))) return;
+        halt(); schiebe(p);
+    });
+    $('mischen').addEventListener('click', mische);
+    $('vor').addEventListener('click', vormachen);
+    document.addEventListener('visibilitychange', function () { if (document.hidden && vorfuehren) { halt(); zeige(); } });
+
+    /* ---------- Start ---------- */
+    var alt = null;
+    try { alt = JSON.parse(localStorage.getItem('dkmn29')); } catch (e) { alt = null; }
+    if (/[?&]zustand=2/.test(location.search)) { platz = ZIEL.slice(); zuege = 31; kurz = 22; zeige(); }
+    else if (alt && Array.isArray(alt.p) && alt.p.slice().sort().join('') === '012345678' && loesbar(alt.p) && !geloest(alt.p)) {
+        platz = alt.p; zuege = alt.z | 0; kurz = alt.k | 0; geholfen = !!alt.g; zeige();
+    } else mische();
+}());
+</script>
+</body>
+</html>

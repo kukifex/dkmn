@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#6f7350">
+<title>DKMN</title>
+<style>
+    /* DKMN, Vier Tasten. Idee: Der Schirm ist eine Tastatur mit nur vier riesigen Tasten; jede klingt, zusammen klingen
+       sie immer gut, und das zuletzt Gespielte kann man noch mal hören.
+       Schrift: Bahnschrift (Windows), Ersatz DIN Alternate (iPhone), Roboto Condensed (Android).
+       Schalter: ?zustand=2 = zwei Tasten gedrückt und eine Beispielmelodie im Streifen (für Bilder). */
+    :root {
+        --platte: #6f7350;
+        --mulde: #43462e;
+        --kappe: #c3beb4;
+        --schrift: #2f302b;
+        --hell: #ffffff;
+        --s: 1px;                  /* Maßeinheit der Tasten: 1/100 der kürzeren Tastenseite */
+    }
+    * { box-sizing: border-box; }
+    html { height: 100%; background: var(--platte); }
+    body {
+        margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto;
+        background: var(--platte); color: var(--hell);
+        font: 400 17px/1.35 Bahnschrift, 'DIN Alternate', 'Roboto Condensed', system-ui, sans-serif;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+        overflow-x: hidden;
+    }
+    .versteckt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+    .feld {
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(10px, 1.3vw, 20px);
+        padding: clamp(12px, 1.8vw, 28px); padding-bottom: clamp(8px, 1vw, 14px); min-height: 380px;
+        user-select: none; -webkit-user-select: none;
+    }
+    @media (max-aspect-ratio: 1/1) { .feld { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); } }
+
+    .taste {
+        position: relative; min-width: 0; min-height: 150px; margin: 0; padding: 0; border: 0; background: none; color: var(--schrift);
+        font: inherit; text-align: left; cursor: pointer; touch-action: none; -webkit-tap-highlight-color: transparent; outline: none;
+        --weg: 0;                  /* 0 = oben, 1 = ganz gedrückt */
+        --k1: #d3cec5; --k2: #b9b3a8; --k3: #8f897d; --k4: #6f6a5f; --k5: #a29c90; --glanz: rgba(255, 255, 255, .55);
+    }
+    .taste.dunkel { --k1: #55544d; --k2: #44433d; --k3: #2f2e29; --k4: #21201c; --k5: #393832; --glanz: rgba(255, 255, 255, .2); color: #ebe7df; }
+    /* Loch in der Platte */
+    .taste::before {
+        content: ''; position: absolute; inset: 0; border-radius: calc(var(--s) * 9); background: var(--mulde);
+        box-shadow: inset 0 calc(var(--s) * 2) calc(var(--s) * 4) rgba(20, 22, 10, .65), 0 1px 0 rgba(255, 255, 255, .22);
+    }
+    /* Kappe: Schürze mit vier Flanken */
+    .kappe {
+        position: absolute; inset: calc(var(--s) * 1.6); top: calc(var(--s) * (1.6 + 3.4 * var(--weg)));
+        border-radius: calc(var(--s) * 8);
+        background:
+            linear-gradient(90deg, rgba(0, 0, 0, .16), transparent calc(var(--s) * 9)),
+            linear-gradient(270deg, rgba(0, 0, 0, .26), transparent calc(var(--s) * 9)),
+            linear-gradient(180deg, var(--k1), var(--k5) 55%, var(--k3) calc(100% - var(--s) * 20), var(--k4));
+        box-shadow: 0 calc(var(--s) * (3.4 - 2.8 * var(--weg))) calc(var(--s) * (4 - 3 * var(--weg))) rgba(24, 26, 12, .55);
+        transition: top .13s cubic-bezier(.2, 1.5, .5, 1), box-shadow .13s;
+    }
+    /* Deckfläche, leicht gemuldet */
+    .kappe i {
+        position: absolute; left: calc(var(--s) * 8); right: calc(var(--s) * 8); top: calc(var(--s) * 4); bottom: calc(var(--s) * (17 - 4 * var(--weg)));
+        border-radius: calc(var(--s) * 8);
+        background:
+            radial-gradient(120% 90% at 50% 108%, var(--glanz), transparent 58%),
+            linear-gradient(180deg, var(--k2), var(--k1));
+        box-shadow: inset 0 calc(var(--s) * -.5) calc(var(--s) * .7) var(--glanz), inset 0 calc(var(--s) * .8) calc(var(--s) * 1.6) rgba(0, 0, 0, .13),
+            0 calc(var(--s) * .4) calc(var(--s) * .6) rgba(255, 255, 255, .12);
+        transition: bottom .13s;
+    }
+    .kappe b {
+        position: absolute; left: calc(var(--s) * 6); top: calc(var(--s) * 3); font-style: normal; font-weight: 600;
+        font-size: calc(var(--s) * var(--f, 62)); line-height: 1.02; letter-spacing: -.01em;
+    }
+    .taste.unten { --weg: 1; }
+    .taste.unten .kappe, .taste.unten .kappe i { transition-duration: .04s; transition-timing-function: linear; }
+    .taste:focus-visible::before { box-shadow: 0 0 0 4px #fff, inset 0 0 0 30px var(--mulde); }
+
+    .leiste {
+        display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px clamp(14px, 2vw, 32px);
+        padding: 0 clamp(12px, 1.8vw, 28px) clamp(12px, 1.4vw, 20px);
+    }
+    .nochmal {
+        min-height: 48px; min-width: 11.2em; padding: 6px 20px 7px; border: 0; border-radius: 6px; background: var(--schrift); color: #fff; font: inherit; cursor: pointer;
+    }
+    .nochmal:disabled { background: var(--mulde); color: #d9dbc9; cursor: default; }
+    .nochmal:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+    .streifen { position: relative; height: 48px; min-width: 0; }
+    .streifen svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .hinweis { position: absolute; inset: 0; display: flex; align-items: center; margin: 0; }
+    .entwurf { margin: 0; font-size: 14px; }
+    @media (max-width: 620px) {
+        body { font-size: 16px; }
+        .leiste { grid-template-columns: auto minmax(0, 1fr); }
+        .nochmal { min-width: 0; width: 10.4em; padding: 6px 12px 7px; }
+        .entwurf { grid-column: 1 / -1; text-align: right; font-size: 13px; line-height: 1; }
+    }
+    @media (max-height: 460px) { .feld { min-height: 250px; } }
+    @media (prefers-reduced-motion: reduce) { .kappe, .kappe i { transition: none; } }
+</style>
+</head>
+<body>
+<h1 class="versteckt" translate="no">DKMN</h1>
+<main class="feld" id="feld" translate="no"></main>
+<footer class="leiste">
+    <button class="nochmal" id="nochmal" type="button" disabled>Noch mal hören</button>
+    <div class="streifen">
+        <svg id="noten" aria-hidden="true"></svg>
+        <p class="hinweis" id="hinweis"></p>
+    </div>
+    <p class="entwurf"></p>
+</footer>
+<script>
+(function () {
+    'use strict';
+    // Töne: D-Dur mit Sexte. Die Taste D spielt wirklich ein D; jede Mischung der vier ist wohlklingend.
+    var TASTEN = [
+        { b: 'D', hz: 146.83, dunkel: true, ton: 'Ton D' },
+        { b: 'K', hz: 220.00, ton: 'Ton A' },
+        { b: 'M', hz: 293.66 * 1.259921, ton: 'Ton Fis' },
+        { b: 'N', hz: 493.88, ton: 'Ton H' }
+    ];
+    var SPEICHER = 'dkmn-entwurf23', MAX_NOTEN = 48, PAUSE_NEU = 4000, FENSTER = 8000;
+    var feld = document.getElementById('feld'), knopf = document.getElementById('nochmal'),
+        svg = document.getElementById('noten'), hinweis = document.getElementById('hinweis');
+
+    // --- Klang ---------------------------------------------------------------------------------
+    var ctx = null, ausgang = null;
+    function klang() {
+        if (!ctx) {
+            var AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) { return null; }
+            ctx = new AC();
+            ausgang = ctx.createDynamicsCompressor();
+            ausgang.threshold.value = -16;
+            var laut = ctx.createGain(); laut.gain.value = 0.8;
+            // kurzer, dunkler Nachhall aus einer Rückkopplung
+            var echo = ctx.createDelay(1), rueck = ctx.createGain(), dumpf = ctx.createBiquadFilter(), anteil = ctx.createGain();
+            echo.delayTime.value = 0.19; rueck.gain.value = 0.34; dumpf.type = 'lowpass'; dumpf.frequency.value = 1300; anteil.gain.value = 0.26;
+            ausgang.connect(laut); ausgang.connect(echo); echo.connect(dumpf); dumpf.connect(rueck); rueck.connect(echo); dumpf.connect(anteil); anteil.connect(laut);
+            laut.connect(ctx.destination);
+        }
+        if (ctx.state !== 'running') { ctx.resume(); }
+        return ctx;
+    }
+    function tonAn(i) {
+        var c = klang();
+        if (!c) { return null; }
+        var t = c.currentTime, huelle = c.createGain(), tief = c.createBiquadFilter(), hz = TASTEN[i].hz;
+        tief.type = 'lowpass'; tief.Q.value = 0.6;
+        tief.frequency.setValueAtTime(hz * 9, t); tief.frequency.exponentialRampToValueAtTime(hz * 2.6, t + 0.9);
+        huelle.gain.setValueAtTime(0.0001, t);
+        huelle.gain.exponentialRampToValueAtTime(0.34, t + 0.008);
+        huelle.gain.exponentialRampToValueAtTime(0.13, t + 0.45);
+        huelle.gain.exponentialRampToValueAtTime(0.0008, t + 6);
+        var wellen = [['triangle', 1, 1], ['sine', 2.001, 0.28], ['sine', 4.01, 0.07]].map(function (w) {
+            var o = c.createOscillator(), g = c.createGain();
+            o.type = w[0]; o.frequency.value = hz * w[1]; g.gain.value = w[2];
+            o.connect(g); g.connect(tief); o.start(t); o.stop(t + 6.2);
+            return o;
+        });
+        tief.connect(huelle); huelle.connect(ausgang);
+        return { huelle: huelle, wellen: wellen };
+    }
+    function tonAus(n) {
+        if (!n) { return; }
+        // Beim allerersten Tippen wacht der Ton auf dem iPhone erst beim Loslassen auf: dann noch kurz klingen lassen
+        var t = ctx.currentTime + (ctx.state === 'running' ? 0.03 : 0.4);
+        n.huelle.gain.cancelScheduledValues(t);
+        n.huelle.gain.setTargetAtTime(0.0001, t, 0.13);
+        n.wellen.forEach(function (o) { try { o.stop(t + 1); } catch (e) { /* schon zu Ende */ } });
+    }
+
+    // --- Aufnahme ------------------------------------------------------------------------------
+    // Note: [Taste, Beginn ms, Dauer ms]
+    var stueck = laden(), beginn = 0, letzteAktion = -1e9, neuesStueck = true;
+    function laden() {
+        try {
+            var a = JSON.parse(localStorage.getItem(SPEICHER));
+            if (Array.isArray(a)) {
+                return a.filter(function (n) { return Array.isArray(n) && n[0] >= 0 && n[0] < 4 && isFinite(n[1]) && isFinite(n[2]); }).slice(-MAX_NOTEN);
+            }
+        } catch (e) { /* nichts gemerkt */ }
+        return [];
+    }
+    function sichern() { try { localStorage.setItem(SPEICHER, JSON.stringify(stueck)); } catch (e) { /* dann eben nicht */ } }
+
+    var gedrueckt = [null, null, null, null];     // laufende Töne von Hand
+    function runter(i) {
+        if (gedrueckt[i]) { return; }
+        if (spielt) { anhalten(); }
+        var jetzt = performance.now();
+        if (neuesStueck || jetzt - letzteAktion > PAUSE_NEU) { stueck = []; beginn = jetzt; neuesStueck = false; }
+        var note = [i, Math.round(jetzt - beginn), 0];
+        stueck.push(note);
+        if (stueck.length > MAX_NOTEN) {
+            stueck.shift();
+            var ab = stueck[0][1]; beginn += ab;
+            stueck.forEach(function (n) { n[1] -= ab; });
+        }
+        gedrueckt[i] = { note: note, ton: tonAn(i) };
+        letzteAktion = jetzt;
+        TASTEN[i].el.classList.add('unten');
+        zeige();
+    }
+    function hoch(i) {
+        var g = gedrueckt[i];
+        if (!g) { return; }
+        gedrueckt[i] = null;
+        letzteAktion = performance.now();
+        g.note[2] = Math.max(70, Math.round(letzteAktion - beginn - g.note[1]));
+        if (ctx && ctx.state !== 'running') { ctx.resume(); }
+        tonAus(g.ton);
+        TASTEN[i].el.classList.remove('unten');
+        sichern();
+        zeige();
+    }
+
+    TASTEN.forEach(function (t, i) {
+        var el = document.createElement('button');
+        el.type = 'button'; el.className = 'taste' + (t.dunkel ? ' dunkel' : '');
+        el.setAttribute('aria-label', 'Taste ' + t.b + ', ' + t.ton);
+        var kappe = document.createElement('span'), deck = document.createElement('i'), b = document.createElement('b');
+        kappe.className = 'kappe'; b.textContent = t.b;
+        deck.appendChild(b); kappe.appendChild(deck); el.appendChild(kappe); feld.appendChild(el);
+        t.el = el;
+        var letzterZeiger = -1e9;
+        el.addEventListener('pointerdown', function (e) {
+            if (e.button) { return; }
+            letzterZeiger = performance.now();
+            try { el.setPointerCapture(e.pointerId); } catch (x) { /* egal */ }
+            runter(i);
+        });
+        ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (n) {
+            el.addEventListener(n, function () { letzterZeiger = performance.now(); hoch(i); });
+        });
+        el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+        // Vorleseprogramme schicken nur einen Klick
+        el.addEventListener('click', function (e) {
+            if (e.detail === 0 && performance.now() - letzterZeiger > 400 && !gedrueckt[i]) { runter(i); setTimeout(function () { hoch(i); }, 280); }
+        });
+    });
+
+    function tasteZu(e) {
+        var i = 'DKMN'.indexOf(e.key.length === 1 ? e.key.toUpperCase() : '?');
+        if (i < 0 && (e.key === 'Enter' || e.key === ' ')) { i = TASTEN.findIndex(function (t) { return t.el === document.activeElement; }); }
+        return i;
+    }
+    document.addEventListener('keydown', function (e) {
+        if (e.ctrlKey || e.metaKey || e.altKey) { return; }
+        var i = tasteZu(e);
+        if (i >= 0) { e.preventDefault(); if (!e.repeat) { runter(i); } }
+        else if (e.key === 'Escape' && spielt) { anhalten(); }
+    });
+    document.addEventListener('keyup', function (e) {
+        var i = tasteZu(e);
+        if (i >= 0) { e.preventDefault(); hoch(i); }
+    });
+    function allesLos() { for (var i = 0; i < 4; i++) { hoch(i); } }
+    addEventListener('blur', allesLos);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) { allesLos(); if (spielt) { anhalten(); } } });
+
+    // --- Wiedergabe ----------------------------------------------------------------------------
+    var spielt = null;
+    function abspielen() {
+        if (!stueck.length || !klang()) { return; }
+        neuesStueck = true;
+        spielt = { start: performance.now() + 120, uhren: [], toene: [] };
+        var s = spielt, ende = 0;
+        stueck.forEach(function (n) {
+            var t = TASTEN[n[0]], ton = null, dauer = Math.max(70, n[2]);
+            ende = Math.max(ende, n[1] + dauer);
+            s.uhren.push(setTimeout(function () { ton = tonAn(n[0]); s.toene.push(ton); t.el.classList.add('unten'); }, 120 + n[1]));
+            s.uhren.push(setTimeout(function () { tonAus(ton); t.el.classList.remove('unten'); }, 120 + n[1] + dauer));
+        });
+        s.uhren.push(setTimeout(anhalten, 120 + ende + 260));
+        zeige();
+    }
+    function anhalten() {
+        if (!spielt) { return; }
+        spielt.uhren.forEach(clearTimeout);
+        spielt.toene.forEach(tonAus);
+        spielt = null;
+        TASTEN.forEach(function (t, i) { if (!gedrueckt[i]) { t.el.classList.remove('unten'); } });
+        zeige();
+    }
+    knopf.addEventListener('click', function () { if (spielt) { anhalten(); } else { abspielen(); } });
+
+    // --- Notenstreifen: vier Zeilen, N oben, D unten --------------------------------------------
+    var NS = 'http://www.w3.org/2000/svg', bild = 0;
+    function zeige() {
+        knopf.disabled = !stueck.length;
+        var text = spielt ? 'Anhalten' : 'Noch mal hören';
+        if (knopf.textContent !== text) { knopf.textContent = text; }
+        hinweis.textContent = stueck.length ? '' : (matchMedia('(hover: hover)').matches ? 'Klicken oder D, K, M, N tippen' : 'Einfach spielen');
+        if (!bild) { bild = requestAnimationFrame(zeichne); }
+    }
+    function strich(x, y, b, farbe) {
+        var r = document.createElementNS(NS, 'rect');
+        r.setAttribute('x', x); r.setAttribute('y', y); r.setAttribute('width', b); r.setAttribute('height', 7);
+        r.setAttribute('rx', 1.5); r.setAttribute('fill', farbe); svg.appendChild(r);
+    }
+    function zeichne(jetzt) {
+        bild = 0;
+        svg.textContent = '';
+        if (!stueck.length) { return; }
+        var b = svg.clientWidth, offen = gedrueckt.some(Boolean);
+        var ende = 0;
+        stueck.forEach(function (n) { ende = Math.max(ende, n[1] + (n[2] || Math.max(0, performance.now() - beginn - n[1]))); });
+        var spanne = Math.max(FENSTER, ende), kopf = spielt ? performance.now() - spielt.start : null;
+        stueck.forEach(function (n) {
+            var d = n[2] || Math.max(0, performance.now() - beginn - n[1]);
+            var klingt = kopf !== null ? kopf >= n[1] && kopf <= n[1] + d : !n[2];
+            strich(n[1] / spanne * b, (3 - n[0]) * 12 + 2.5, Math.max(4, d / spanne * b - 2), klingt ? '#ffffff' : (n[0] === 0 ? '#2f302b' : '#cdc8bd'));
+        });
+        if (offen || spielt) { bild = requestAnimationFrame(zeichne); }
+    }
+
+    // --- Maße ----------------------------------------------------------------------------------
+    function messen() {
+        var r = TASTEN[0].el.getBoundingClientRect();
+        // Der Buchstabe füllt die Breite der Deckfläche, solange die Höhe reicht
+        var s = Math.min(r.width, r.height * 1.05) / 100;
+        feld.style.setProperty('--s', s + 'px');
+        feld.style.setProperty('--f', Math.max(48, Math.min(88, (r.height / s - 27) * 0.96)));
+        zeige();
+    }
+    addEventListener('resize', messen);
+    messen();
+    if (document.fonts && document.fonts.ready) { document.fonts.ready.then(messen); }
+
+    if (/[?&]zustand=2/.test(location.search)) {
+        stueck = [[0, 0, 420], [1, 500, 220], [2, 750, 220], [3, 1000, 460], [2, 1500, 220], [1, 1750, 460], [0, 2300, 700], [2, 2300, 700], [1, 3200, 220],
+            [3, 3500, 220], [2, 3800, 220], [1, 4100, 220], [0, 4500, 1300], [1, 4500, 1300], [3, 4600, 1200]];
+        TASTEN[1].el.classList.add('unten'); TASTEN[2].el.classList.add('unten');
+        zeige();
+    }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#ecdcd8">
+<title>DKMN in Morsezeichen</title>
+<style>
+    /* DKMN, Morse.
+       Idee: Die Länge der Balken ist ihre Dauer. Ein Licht läuft mit gleichem Tempo durch die vier Buchstaben,
+       und wo es im Balken ist, klingt der Ton.
+       Schrift: Bahnschrift Light (Ersatz: DIN Alternate auf dem iPhone, Roboto Light auf Android). */
+    :root { --rot: #c8321f; --grund: #ecdcd8; --tinte: #7a190d; --lampe: #fff4dc; --rand: clamp(20px, 4.4vw, 64px); }
+    * { box-sizing: border-box; }
+    html { background: var(--grund); -webkit-text-size-adjust: 100%; }
+    body {
+        margin: 0; min-height: 100dvh; display: flex; flex-direction: column;
+        padding: max(var(--rand), env(safe-area-inset-top)) var(--rand) max(18px, env(safe-area-inset-bottom));
+        color: var(--tinte); background: var(--grund);
+        font: 300 17px/1.4 Bahnschrift, 'DIN Alternate', Roboto, 'Segoe UI', sans-serif;
+        /* quer: 1 Buchstabe + 0,5 Abstand + 9 Einheiten (K ist das längste Zeichen) */
+        --u: min((100vw - 2 * var(--rand)) / 10.5, (100dvh - 150px - var(--rand)) / 4.75);
+    }
+    h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+    main { flex: 1; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start; gap: calc(var(--u) * .25); }
+    .zeile {
+        position: relative; display: block; width: calc(var(--u) * 10.5); height: var(--u); padding: 0; border: 0;
+        background: none; color: var(--rot); font: inherit; text-align: left; cursor: pointer;
+        -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+    }
+    .zeile b {
+        position: absolute; left: 0; top: calc(var(--u) * .075); width: var(--u); height: var(--u); font-weight: 300;
+        font-size: calc(var(--u) * 1.41); line-height: calc(var(--u) * 1.03); letter-spacing: 0;
+        transition: font-weight .35s;
+    }
+    .zeile.an b { font-weight: 600; }
+    .zeichen { position: absolute; top: 0; left: calc(var(--u) * (1.5 + var(--s))); width: calc(var(--u) * var(--l)); height: var(--u); background: var(--rot); }
+    .punkt { border-radius: 50%; }
+    .licht { position: absolute; inset: calc(var(--u) * .115); overflow: hidden; border-radius: inherit; }
+    .licht i { position: absolute; inset: 0; background: var(--lampe); opacity: 0; transform-origin: 0 0; }
+    .punkt .licht i { border-radius: 50%; }
+    .fuss { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 28px; margin-top: 22px; min-height: 48px; }
+    .fuss span { white-space: nowrap; }
+    .entwurf { margin-left: auto; }
+    .ton {
+        min-width: 116px; min-height: 48px; padding: 0 18px; border: 2px solid var(--tinte); border-radius: 0;
+        background: transparent; color: var(--tinte); font: inherit; font-weight: 400; cursor: pointer; touch-action: manipulation;
+    }
+    .ton[aria-pressed="true"] { background: var(--tinte); color: var(--lampe); }
+    :focus { outline: none; }
+    :focus-visible { outline: 3px solid var(--tinte); outline-offset: 6px; }
+
+    /* hochkant: die vier Zeichen stehen als Säulen nebeneinander, das Licht läuft nach unten */
+    @media (max-aspect-ratio: 1/1) {
+        body { --u: min((100vw - 2 * var(--rand)) / 4.75, (100dvh - 150px - var(--rand)) / 10.5); }
+        main { flex-direction: row; }
+        .zeile { width: var(--u); height: calc(var(--u) * 10.5); }
+        .zeile b { text-align: center; }
+        .zeichen { left: 0; top: calc(var(--u) * (1.5 + var(--s))); width: var(--u); height: calc(var(--u) * var(--l)); }
+    }
+    @media (max-width: 520px) { .fuss { display: grid; grid-template-columns: auto 1fr; gap: 0 18px; font-size: 15px; }
+        .ton { grid-row: span 2; min-width: 100px; } .entwurf { margin-left: 0; } }
+    @media (prefers-reduced-motion: reduce) { .zeile b { transition: none; } }
+</style>
+</head>
+<body>
+<h1 translate="no">DKMN</h1>
+<main id="tafel"></main>
+<footer class="fuss">
+    <button class="ton" id="ton" type="button" aria-pressed="false">Ton an</button>
+    
+    <span class="entwurf"></span>
+</footer>
+<script>
+(function () {
+    'use strict';
+    var EINHEIT = 230;                                   // Millisekunden für einen Punkt; Strich = 3, Pause = 1
+    var ZEICHEN = [['D', '-..', 'Strich, Punkt, Punkt'], ['K', '-.-', 'Strich, Punkt, Strich'],
+        ['M', '--', 'Strich, Strich'], ['N', '-.', 'Strich, Punkt']];
+    var ruhig = matchMedia('(prefers-reduced-motion: reduce)');
+    var hoch = matchMedia('(max-aspect-ratio: 1/1)');
+    var fest = /[?&]zustand=2/.test(location.search);
+    var tafel = document.getElementById('tafel'), tonKnopf = document.getElementById('ton');
+
+    var zeilen = ZEICHEN.map(function (z, nr) {
+        var knopf = document.createElement('button');
+        knopf.type = 'button'; knopf.className = 'zeile';
+        knopf.setAttribute('aria-label', z[0] + ' abspielen: ' + z[2]);
+        var b = document.createElement('b'); b.textContent = z[0]; b.setAttribute('translate', 'no');
+        knopf.appendChild(b);
+        var s = 0, teile = [];
+        z[1].split('').forEach(function (c) {
+            var l = c === '-' ? 3 : 1, el = document.createElement('span'), li = document.createElement('span'), i = document.createElement('i');
+            el.className = 'zeichen' + (l === 1 ? ' punkt' : ''); li.className = 'licht';
+            el.style.setProperty('--s', s); el.style.setProperty('--l', l);
+            li.appendChild(i); el.appendChild(li); knopf.appendChild(el);
+            teile.push({ s: s, l: l, i: i });
+            s += l + 1;
+        });
+        knopf.addEventListener('click', function () { tonStopp(); starte(nr); });
+        tafel.appendChild(knopf);
+        return { knopf: knopf, teile: teile, laenge: s - 1 };
+    });
+
+    /* ---------- Licht ---------- */
+    var reihe = 0, t0 = 0, bild = 0;
+    function zeichne(t) {
+        zeilen.forEach(function (z, nr) {
+            var aktiv = nr === reihe;
+            z.knopf.classList.toggle('an', aktiv && t >= 0 && t < z.laenge + 1);
+            z.teile.forEach(function (e) {
+                var p = 0, o = 0;
+                if (aktiv && t >= e.s) {
+                    p = Math.min(1, (t - e.s) / e.l);
+                    o = t < e.s + e.l ? 1 : Math.max(0, 1 - (t - e.s - e.l) / 1.7);
+                }
+                if (e.l === 1 || ruhig.matches) p = 1;
+                e.i.style.opacity = o;
+                e.i.style.transform = hoch.matches ? 'scaleY(' + p + ')' : 'scaleX(' + p + ')';
+            });
+        });
+    }
+    function lauf(jetzt) {
+        var t = (jetzt - t0) / EINHEIT, z = zeilen[reihe];
+        var pause = reihe === zeilen.length - 1 ? 7 : 3;     // zwischen Buchstaben 3, nach dem Wort 7 Einheiten
+        if (t >= z.laenge + pause) {
+            if (ruhig.matches) { zeichne(99); bild = 0; return; }
+            reihe = (reihe + 1) % zeilen.length; t0 += (z.laenge + pause) * EINHEIT; t = (jetzt - t0) / EINHEIT;
+            toene();
+        }
+        zeichne(t);
+        bild = requestAnimationFrame(lauf);
+    }
+    function starte(nr) {
+        cancelAnimationFrame(bild);
+        reihe = nr; t0 = performance.now() + 60;
+        toene();
+        bild = requestAnimationFrame(lauf);
+    }
+
+    /* ---------- Ton: erst nach Klick auf „Ton an" ---------- */
+    var ctx = null, stimme = null, an = false;
+    function toene() {
+        if (!an || !ctx) return;
+        var start = ctx.currentTime + Math.max(0, (t0 - performance.now()) / 1000), g = stimme.gain;
+        zeilen[reihe].teile.forEach(function (e) {
+            var a = start + e.s * EINHEIT / 1000, z = a + e.l * EINHEIT / 1000;
+            g.setValueAtTime(0, a); g.linearRampToValueAtTime(.16, a + .008);
+            g.setValueAtTime(.16, z - .012); g.linearRampToValueAtTime(0, z);
+        });
+    }
+    function tonStopp() {
+        if (!stimme) return;
+        stimme.gain.cancelScheduledValues(0); stimme.gain.setValueAtTime(0, ctx.currentTime);
+    }
+    tonKnopf.addEventListener('click', function () {
+        an = !an;
+        tonKnopf.setAttribute('aria-pressed', an);
+        tonKnopf.textContent = 'Ton an';
+        if (!an) { tonStopp(); return; }
+        if (!ctx) {
+            var K = window.AudioContext || window.webkitAudioContext;
+            if (!K) { tonKnopf.textContent = 'Kein Ton'; return; }
+            ctx = new K();
+            var o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = 587;
+            stimme = ctx.createGain(); stimme.gain.value = 0;
+            o.connect(stimme); stimme.connect(ctx.destination); o.start();
+        }
+        ctx.resume();
+        starte(ruhig.matches ? 0 : reihe);
+    });
+
+    document.addEventListener('keydown', function (e) {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+        var nr = 'DKMN'.indexOf(e.key.toUpperCase());
+        if (nr >= 0) { tonStopp(); starte(nr); }
+    });
+    document.addEventListener('visibilitychange', function () {
+        cancelAnimationFrame(bild); tonStopp();
+        if (!document.hidden && !fest && !ruhig.matches) starte(reihe);
+    });
+
+    if (fest) { reihe = 1; zeichne(7.7); }
+    else if (ruhig.matches) zeichne(99);
+    else { zeichne(-1); setTimeout(function () { if (!document.hidden && !bild) starte(0); }, 900); }
+}());
+</script>
+</body>
+</html>

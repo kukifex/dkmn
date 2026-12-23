@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#4d5140">
+<title>DKMN</title>
+<style>
+    /* DKMN, Teich: ein stiller Teich, DKMN liegt auf dem Grund; antippen macht echte Wellen, die sich ueberlagern und die Buchstaben brechen.
+       Schrift: Book Antiqua, sonst Palatino (iPhone, Mac), sonst Noto Serif / Georgia. */
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body { min-height: 100vh; min-height: 100dvh; position: relative; overflow: hidden; background: #3b3d2a; color: #f4f5ec;
+        font: 18px/1.35 'Book Antiqua', Palatino, 'Palatino Linotype', 'Noto Serif', Georgia, serif; }
+    #wasser { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent; }
+    .blatt { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform; overflow: visible; }
+    #ziel { position: absolute; left: 0; top: 0; width: 46px; height: 46px; margin: -23px 0 0 -23px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #22241a; pointer-events: none; opacity: 0; }
+    #wasser:focus-visible ~ #ziel { opacity: 1; }
+    #wasser:focus-visible ~ .rand { box-shadow: inset 0 0 0 4px #fff, inset 0 0 0 6px #22241a; }
+    .rand { position: absolute; inset: 0; pointer-events: none; }
+    footer { position: absolute; left: 0; right: 0; bottom: 0; padding: 70px clamp(20px, 3vw, 42px) calc(clamp(16px, 2.6vh, 28px) + env(safe-area-inset-bottom)); pointer-events: none;
+        display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; background: linear-gradient(transparent, rgba(24,26,15,.62) 60%, rgba(24,26,15,.78)); }
+    h1 { margin: 0; font-size: 25px; font-weight: 400; line-height: 1.2; }
+    footer p { margin: 3px 0 0; font-size: 17px; }
+    .nr { flex: none; font-size: 15px; }
+</style>
+</head>
+<body>
+<canvas id="wasser" tabindex="0" role="application" aria-label="Ein stiller Teich unter grauem Himmel. Auf dem Grund liegen die Buchstaben D, K, M, N. Tippen wirft einen Stein. Mit den Pfeiltasten zielen, mit Enter werfen."></canvas>
+<div id="ziel" aria-hidden="true"></div>
+<div class="rand" aria-hidden="true"></div>
+<footer>
+    <div><h1>DKMN</h1><p id="satz">Tipp aufs Wasser.</p></div>
+    <p class="nr"></p>
+</footer>
+<script>
+(function () {
+    'use strict';
+    var c = document.getElementById('wasser'), ziel = document.getElementById('ziel');
+    var ruhig = matchMedia('(prefers-reduced-motion: reduce)');
+    var B = 1, H = 1, gl, prog, ort = {}, tex = {}, saat = 51;
+    function z() { saat |= 0; saat = saat + 0x6D2B79F5 | 0; var t = Math.imul(saat ^ saat >>> 15, 1 | saat); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+
+    // ---------- Rauschen, nahtlos wiederholbar: B = Wolken, R/G = Gefaelle fuer den leisen Wind ----------
+    var RN = 256, wolke = new Float32Array(RN * RN);
+    (function () {
+        [[4, 0.5], [8, 0.27], [16, 0.14], [32, 0.09]].forEach(function (o) {
+            var n = o[0], g = []; for (var i = 0; i < n * n; i++) g.push(z());
+            for (var y = 0; y < RN; y++) for (var x = 0; x < RN; x++) {
+                var u = x / RN * n, v = y / RN * n, a = u | 0, b = v | 0, s = u - a, t = v - b; s = s * s * (3 - 2 * s); t = t * t * (3 - 2 * t);
+                var a1 = (a + 1) % n, b1 = (b + 1) % n;
+                wolke[y * RN + x] += o[1] * ((g[b * n + a] * (1 - s) + g[b * n + a1] * s) * (1 - t) + (g[b1 * n + a] * (1 - s) + g[b1 * n + a1] * s) * t);
+            }
+        });
+    })();
+    function rauschbild() {
+        var d = new Uint8Array(RN * RN * 4);
+        for (var y = 0; y < RN; y++) for (var x = 0; x < RN; x++) {
+            var i = y * RN + x, w = wolke[i], gx = wolke[y * RN + (x + 1) % RN] - wolke[y * RN + (x + RN - 1) % RN], gy = wolke[(y + 1) % RN * RN + x] - wolke[(y + RN - 1) % RN * RN + x];
+            d[i * 4] = 128 + gx * 1500; d[i * 4 + 1] = 128 + gy * 1500; d[i * 4 + 2] = Math.max(0, Math.min(255, (w - 0.22) * 440)); d[i * 4 + 3] = 255;
+        }
+        return d;
+    }
+    function rauschen(x, y) { return wolke[((y | 0) % RN + RN) % RN * RN + ((x | 0) % RN + RN) % RN]; }
+
+    // ---------- Der Grund mit den Buchstaben (einmal gemalt) ----------
+    function grund(b, h) {
+        saat = 7;
+        var k = document.createElement('canvas'); k.width = b; k.height = h; var g = k.getContext('2d'), m = Math.min(b, h), i;
+        var kl = document.createElement('canvas'), kb = kl.width = 300, kh = kl.height = Math.max(2, Math.round(300 * h / b)), kg = kl.getContext('2d'), im = kg.createImageData(kb, kh);
+        for (var y = 0; y < kh; y++) for (var x = 0; x < kb; x++) {
+            i = (y * kb + x) * 4; var w = rauschen(x * 0.8, y * 0.8) * 0.65 + rauschen(x * 2.7 + 40, y * 2.7) * 0.35, f = 0.62 + (w - 0.45) * 1.35;
+            im.data[i] = 134 * f; im.data[i + 1] = 115 * f; im.data[i + 2] = 72 * f; im.data[i + 3] = 255;
+        }
+        kg.putImageData(im, 0, 0); g.imageSmoothingQuality = 'high'; g.drawImage(kl, 0, 0, b, h);
+        // Kies und Schlick
+        for (i = 0; i < 1500; i++) {
+            var r = m * (0.0016 + 0.0075 * Math.pow(z(), 5)), px = z() * b, py = z() * h, he = 0.55 + z() * 0.75;
+            g.fillStyle = 'rgba(20,20,8,.35)'; g.beginPath(); g.ellipse(px + r * 0.25, py + r * 0.45, r * 1.1, r * 0.85, 0, 0, 7); g.fill();
+            g.fillStyle = 'rgba(' + [132 * he, 124 * he, 88 * he].map(Math.round).join(',') + ',.8)'; g.beginPath(); g.ellipse(px, py, r, r * (0.6 + z() * 0.3), z() * 3, 0, 7); g.fill();
+        }
+        // Buchstaben: helle Steinplatten, halb versunken. Hochformat: zwei Zeilen
+        var hoch = b / h < 0.85, zeilen = hoch ? ['DK', 'MN'] : ['DKMN'], stil = "'Book Antiqua', Palatino, 'Palatino Linotype', 'Noto Serif', Georgia, serif";
+        g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.font = 'bold 200px ' + stil;
+        var br = Math.max.apply(null, zeilen.map(function (t) { return g.measureText(t).width; }));
+        var gr = Math.min(200 * b * (hoch ? 0.84 : 0.80) / br, h * (hoch ? 0.40 : 0.62)); 
+        var pl = document.createElement('canvas'); pl.width = b; pl.height = h; var p = pl.getContext('2d');
+        p.font = 'bold ' + gr + 'px ' + stil; p.textAlign = 'center';
+        var vers = gr * 0.71, abst = gr * 0.94, oben = (h * (hoch ? 0.93 : 0.95) - vers - abst * (zeilen.length - 1)) / 2 + vers;
+        zeilen.forEach(function (t, n) { p.fillText(t, b / 2, oben + n * abst); });
+        // Koerper: Schatten unten, Kante, Oberseite
+        function schicht(farbe, dx, dy, un) {
+            var q = document.createElement('canvas'); q.width = b; q.height = h; var o = q.getContext('2d');
+            o.drawImage(pl, 0, 0); o.globalCompositeOperation = 'source-in'; o.fillStyle = farbe; o.fillRect(0, 0, b, h);
+            g.save(); if (un && 'filter' in g) g.filter = 'blur(' + un + 'px)'; g.drawImage(q, dx, dy); g.restore();
+        }
+        var d = gr * 0.02;
+        schicht('rgba(18,18,6,.75)', d * 1.2, d * 2.6, d * 1.7); schicht('#6f6a47', d * 0.25, d * 0.8, 0); schicht('#d6d2b0', 0, 0, 0);
+        // Algen und Schlick auf den Platten, am Rand dichter
+        var al = document.createElement('canvas'); al.width = kb; al.height = kh; var ag = al.getContext('2d'), ai = ag.createImageData(kb, kh);
+        for (y = 0; y < kh; y++) for (x = 0; x < kb; x++) {
+            i = (y * kb + x) * 4; w = rauschen(x * 1.7 + 90, y * 1.7 + 30) * 0.7 + rauschen(x * 5 + 9, y * 5) * 0.3;
+            ai.data[i] = 104; ai.data[i + 1] = 104; ai.data[i + 2] = 60; ai.data[i + 3] = Math.max(0, Math.min(1, (w - 0.40) * 3.4)) * 200;
+        }
+        ag.putImageData(ai, 0, 0); p.globalCompositeOperation = 'source-in'; p.drawImage(al, 0, 0, b, h); g.drawImage(pl, 0, 0);
+        // versunkene Blaetter, ein paar auch ueber die Kanten
+        for (i = 0; i < 16; i++) {
+            var lx = z() * b, ly = z() * h, lr = m * (0.018 + z() * 0.016); g.save(); g.translate(lx, ly); g.rotate(z() * 6.3);
+            g.fillStyle = 'rgba(15,14,4,.35)'; g.beginPath(); g.ellipse(lr * 0.1, lr * 0.18, lr, lr * 0.42, 0, 0, 7); g.fill();
+            g.fillStyle = ['#5a4a26', '#66552c', '#4a4122'][i % 3]; g.beginPath(); g.moveTo(-lr, 0); g.quadraticCurveTo(0, -lr * 0.75, lr, 0); g.quadraticCurveTo(0, lr * 0.75, -lr, 0); g.fill();
+            g.strokeStyle = 'rgba(30,24,8,.6)'; g.lineWidth = Math.max(1, lr * 0.05); g.beginPath(); g.moveTo(-lr * 1.25, 0); g.lineTo(lr, 0); g.stroke(); g.restore();
+        }
+        return k;
+    }
+    // ---------- Was sich spiegelt: Aeste vom Ufer vor bedecktem Himmel ----------
+    function ufer(b, h) {
+        saat = 23; var k = document.createElement('canvas'); k.width = b; k.height = h; var g = k.getContext('2d'); g.lineCap = 'round'; g.strokeStyle = '#000';
+        function ast(x, y, w, l, d) {
+            if (d < 0.6 || l < 3) return; var n = 5;
+            for (var i = 0; i < n; i++) {
+                var nx = x + Math.cos(w) * l / n, ny = y + Math.sin(w) * l / n; g.lineWidth = d * (1 - i / n * 0.35); g.beginPath(); g.moveTo(x, y); g.lineTo(nx, ny); g.stroke();
+                x = nx; y = ny; w += (z() - 0.5) * 0.28; if (i > 1 && z() < 0.62) ast(x, y, w + (z() < 0.5 ? -1 : 1) * (0.45 + z() * 0.5), l * 0.62, d * 0.55);
+            }
+            ast(x, y, w + (z() - 0.5) * 0.4, l * 0.72, d * 0.62);
+        }
+        var m = Math.min(b, h);
+        ast(b * 0.02, -4, 0.75, m * 0.20, m * 0.024); ast(b * 0.97, -4, 2.3, m * 0.17, m * 0.019); ast(b * 0.72, -4, 1.45, m * 0.075, m * 0.008);
+        return k;
+    }
+
+    // ---------- Wellengleichung auf einem kleinen Gitter ----------
+    var NX = 0, NY = 0, h0, h1, daempf, hoehen, quellen = [], energie = 0;
+    function gitter() {
+        var l = 230; if (B >= H) { NX = l; NY = Math.max(40, Math.round(l * H / B)); } else { NY = l; NX = Math.max(40, Math.round(l * B / H)); }
+        h0 = new Float32Array(NX * NY); h1 = new Float32Array(NX * NY); daempf = new Float32Array(NX * NY); hoehen = new Uint8Array(NX * NY * 4); quellen = []; energie = 0;
+        for (var y = 0; y < NY; y++) for (var x = 0; x < NX; x++) {
+            var r = Math.min(x, y, NX - 1 - x, NY - 1 - y); daempf[y * NX + x] = 0.9935 - (r < 9 ? (9 - r) * 0.012 : 0);
+        }
+    }
+    function wirf(px, py, kraft) { quellen.push({ x: px / B * NX, y: py / H * NY, t: 0, k: kraft }); energie = 1; }
+    function schritt() {
+        for (var q = quellen.length - 1; q >= 0; q--) {
+            // Ein Stein laesst die Stelle kurz auf und ab schwingen, daraus wird ein Zug von Ringen
+            var s = quellen[q], a = s.k * Math.sin(s.t * 0.40) * Math.exp(-s.t / 13), R = 4;
+            for (var dy = -R; dy <= R; dy++) for (var dx = -R; dx <= R; dx++) {
+                var X = Math.round(s.x) + dx, Y = Math.round(s.y) + dy; if (X < 1 || Y < 1 || X > NX - 2 || Y > NY - 2) continue;
+                h1[Y * NX + X] -= a * Math.exp(-(dx * dx + dy * dy) / 5);
+            }
+            if (++s.t > 62) quellen.splice(q, 1);
+        }
+        var e = 0;
+        for (var y = 1; y < NY - 1; y++) for (var i = y * NX + 1, n = i + NX - 2; i < n; i++) {
+            // Laplace mit neun Punkten, damit die Ringe rund bleiben
+            var l = (h1[i - 1] + h1[i + 1] + h1[i - NX] + h1[i + NX]) * 0.6667 + (h1[i - NX - 1] + h1[i - NX + 1] + h1[i + NX - 1] + h1[i + NX + 1]) * 0.16667 - h1[i] * 3.3333;
+            var v = 2 * h1[i] - h0[i] + l * 0.22; h0[i] = h1[i] + (v - h1[i]) * daempf[i];
+            var b = v < 0 ? -v : v; if (b > e) e = b;
+        }
+        // h0 enthaelt jetzt den neuen Stand; die Daempfung wirkt auf die Bewegung, ein Hauch Rueckstellkraft auf die Hoehe
+        for (i = 0; i < h0.length; i++) h0[i] *= 0.9965; var t = h0; h0 = h1; h1 = t; energie = quellen.length ? 1 : e;
+    }
+    function packe() {
+        for (var y = 0; y < NY; y++) for (var x = 0; x < NX; x++) {
+            var i = y * NX + x, gx = x && x < NX - 1 ? h1[i + 1] - h1[i - 1] : 0, gy = y && y < NY - 1 ? h1[i + NX] - h1[i - NX] : 0;
+            var a = Math.max(0, Math.min(65535, 32768 + gx * 16384 | 0)), b = Math.max(0, Math.min(65535, 32768 + gy * 16384 | 0)), j = i * 4;
+            hoehen[j] = a >> 8; hoehen[j + 1] = a & 255; hoehen[j + 2] = b >> 8; hoehen[j + 3] = b & 255;
+        }
+    }
+    function gefaelle(px, py) { var x = Math.max(1, Math.min(NX - 2, px / B * NX | 0)), y = Math.max(1, Math.min(NY - 2, py / H * NY | 0)), i = y * NX + x; return [h1[i + 1] - h1[i - 1], h1[i + NX] - h1[i - NX]]; }
+
+    // ---------- Blaetter ----------
+    var FORM = 'M-50 0C-34 -27 14 -31 50 0C14 31 -34 27 -50 0Z', blaetter = [];
+    [['#a8792f', '#8a5f22'], ['#8c6a34', '#6f5128'], ['#b59a45', '#94792f'], ['#7d4a28', '#63381d'], ['#8a8440', '#6d682f'], ['#a06a2c', '#7f5120']].forEach(function (f, n) {
+        var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', 'blatt'); s.setAttribute('width', 1); s.setAttribute('height', 1); s.setAttribute('aria-hidden', 'true');
+        [[FORM, f[0], '', 0], ['M-50 0C-34 27 14 31 50 0C20 5 -20 4 -50 0Z', f[1], '', 0], ['M-64 5C-56 1 -20 4 50 0', 'none', '#4b3214', 2.4], ['M-28 2L-14 -14M-4 2L12 -15M18 1L30 -9M-22 3L-8 15M2 3L16 14', 'none', 'rgba(60,38,14,.55)', 1.3],
+            ['M-46 -3C-30 -25 12 -29 46 -2', 'none', 'rgba(255,246,214,.55)', 1.6]].forEach(function (p) {
+            var e = document.createElementNS('http://www.w3.org/2000/svg', 'path'); e.setAttribute('d', p[0]); e.setAttribute('fill', p[1]); if (p[2]) { e.setAttribute('stroke', p[2]); e.setAttribute('stroke-width', p[3]); e.setAttribute('stroke-linecap', 'round'); } s.appendChild(e);
+        });
+        document.body.insertBefore(s, ziel);
+        blaetter.push({ s: s, u: [0.16, 0.80, 0.60, 0.90, 0.35, 0.09][n], v: [0.20, 0.13, 0.30, 0.66, 0.74, 0.58][n], w: [0.5, 2.6, 4.1, 1.2, 5.4, 3.3][n], g: [1, 0.78, 0.62, 0.9, 0.7, 0.55][n], vx: 0, vy: 0, vw: 0 });
+    });
+    function treibe(dt, t) {
+        var m = Math.min(B, H), gr = Math.max(0.34, Math.min(0.72, m / 1150));
+        blaetter.forEach(function (b, n) {
+            var x = b.u * B, y = b.v * H, g = gefaelle(x, y);
+            b.vx += (3.2 * Math.sin(t * 0.05 + n * 2.1) + 2.2 - b.vx) * dt * 0.4 - g[0] * 60 * dt * 4; b.vy += (2.4 * Math.cos(t * 0.043 + n * 1.3) - b.vy) * dt * 0.4 - g[1] * 60 * dt * 4;
+            b.vw += (0.03 * Math.sin(t * 0.07 + n) - b.vw) * dt * 0.5 + (g[0] * Math.cos(b.w) + g[1] * Math.sin(b.w)) * dt * 1.6;
+            x += b.vx * dt; y += b.vy * dt; b.w += b.vw * dt;
+            var r = 60; if (x > B + r) x = -r; if (x < -r) x = B + r; if (y > H + r) y = -r; if (y < -r) y = H + r;
+            b.u = x / B; b.v = y / H; b.r = b.g * gr * 50;
+            b.s.style.transform = 'translate(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px) rotate(' + b.w.toFixed(4) + 'rad) scale(' + (b.g * gr).toFixed(3) + ')';
+        });
+    }
+
+    // ---------- Bild ----------
+    var VS = 'attribute vec2 a;varying vec2 v;void main(){v=vec2(a.x*.5+.5,.5-a.y*.5);gl_Position=vec4(a,0.,1.);}';
+    var FS = 'precision highp float;varying vec2 v;uniform sampler2D hoehe,grund,ufer,rausch;uniform vec2 gitter,mass;uniform float zeit;uniform vec4 blatt[6];' +
+        'vec2 lese(vec2 p){vec4 t=texture2D(hoehe,p);return(vec2(t.r*256.+t.g,t.b*256.+t.a)*255.-32768.)/16384.;}' +
+        // weiche Kurve durch das grobe Gitter: B-Spline aus vier Lesungen
+        'vec2 welle(vec2 p){vec2 q=p*gitter-.5,f=fract(q),i=q-f,w0=(1.-f)*(1.-f)*(1.-f)/6.,w1=(4.-6.*f*f+3.*f*f*f)/6.,w3=f*f*f/6.,w2=1.-w0-w1-w3,g0=w0+w1,g1=w2+w3,a=(i-.5+w1/g0)/gitter,b=(i+1.5+w3/g1)/gitter;' +
+        'return g0.y*(g0.x*lese(a)+g1.x*lese(vec2(b.x,a.y)))+g1.y*(g0.x*lese(vec2(a.x,b.y))+g1.x*lese(b));}' +
+        'void main(){float m=min(mass.x,mass.y);vec2 px=v*mass;vec2 n1=texture2D(rausch,px/m*.55+vec2(zeit*.006,zeit*.004)).rg-.5,n2=texture2D(rausch,px/m*1.3-vec2(zeit*.009,-zeit*.005)).rg-.5;' +
+        'vec2 w=welle(v),wind=(n1+n2*.6)*.050,g=w+wind;float fern=1.-v.y;' +
+        // Brechung: der Blick knickt an der Oberflaeche ab
+        'vec2 weg=g*m*.085/mass;vec3 b=texture2D(grund,clamp(v+weg,.002,.998)).rgb;' +
+        // die Welle sammelt und streut Licht auf dem Grund
+        'vec2 e=1.6/gitter;float samm=(lese(v+vec2(e.x,0.)).x-lese(v-vec2(e.x,0.)).x+lese(v+vec2(0.,e.y)).y-lese(v-vec2(0.,e.y)).y);b*=clamp(1.-samm*1.1,.62,1.6);' +
+        'float s=0.;for(int i=0;i<6;i++){vec2 d=px+g*m*.085-blatt[i].xy-vec2(.012,.026)*m;float r=length(blatt[i].zw);vec2 ax=blatt[i].zw/r;d=vec2(dot(d,ax),dot(d,vec2(-ax.y,ax.x))*1.9)/r;s=max(s,1.-smoothstep(.62,1.28,length(d)));}b*=1.-s*.42;' +
+        // Truebung: tiefer in der Ferne
+        'float tief=.20+.30*fern;b=mix(b*vec3(.98,1.,.80),vec3(.225,.215,.130),tief);' +
+        'vec2 sp=v+g*m*vec2(.34,.42)/mass;float wo=texture2D(rausch,vec2(sp.x*mass.x,sp.y*mass.y)/m*.42+vec2(zeit*.0022,0.)).b;' +
+        'float ast=texture2D(ufer,clamp(sp,.0,1.)).a;vec3 him=mix(vec3(.55,.59,.60),vec3(.95,.96,.95),wo);him+=clamp(dot(g,vec2(-.4,-1.))*1.5,-.35,.5);him=mix(him,vec3(.13,.14,.10),ast*.80);' +
+        'float F=clamp(.13+.44*fern*sqrt(fern)+dot(g,vec2(-.2,-1.))*.75+length(w)*.12,.05,.74);' +
+        'gl_FragColor=vec4(mix(b,him,F),1.);}';
+    function bau() {
+        gl = c.getContext('webgl', { alpha: false, antialias: false, powerPreference: 'low-power', preserveDrawingBuffer: false });
+        if (!gl) return false;
+        function sh(t, q) { var s = gl.createShader(t); gl.shaderSource(s, q); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+        prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog); gl.useProgram(prog);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+        var a = gl.getAttribLocation(prog, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+        ['hoehe', 'grund', 'ufer', 'rausch'].forEach(function (n, i) {
+            tex[n] = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex[n]); gl.uniform1i(gl.getUniformLocation(prog, n), i);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            var w = n === 'rausch' ? gl.REPEAT : gl.CLAMP_TO_EDGE; gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, w); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, w);
+        });
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.activeTexture(gl.TEXTURE3); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, RN, RN, 0, gl.RGBA, gl.UNSIGNED_BYTE, rauschbild());
+        ['gitter', 'mass', 'zeit', 'blatt'].forEach(function (n) { ort[n] = gl.getUniformLocation(prog, n); });
+        return true;
+    }
+    function passe() {
+        B = innerWidth; H = document.body.clientHeight; var p = Math.min(devicePixelRatio || 1, 1.75), gb, gh, f;
+        c.width = Math.round(B * p); c.height = Math.round(H * p); gitter();
+        f = Math.min(1, 2048 / Math.max(c.width, c.height)); gb = Math.round(c.width * f); gh = Math.round(c.height * f);
+        if (!gl) { // ohne WebGL: ein stilles Bild
+            var g = c.getContext('2d'); g.drawImage(grund(gb, gh), 0, 0, c.width, c.height); g.fillStyle = 'rgba(70,76,52,.45)'; g.fillRect(0, 0, c.width, c.height); g.globalAlpha = 0.5; g.drawImage(ufer(gb, gh), 0, 0, c.width, c.height); g.globalAlpha = 1;
+            treibe(0, 0); return;
+        }
+        gl.viewport(0, 0, c.width, c.height);
+        gl.activeTexture(gl.TEXTURE1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, grund(gb, gh));
+        gl.activeTexture(gl.TEXTURE2); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ufer(Math.round(gb * 0.6), Math.round(gh * 0.6)));
+        gl.uniform2f(ort.gitter, NX, NY); gl.uniform2f(ort.mass, B, H);
+        treibe(0, zeit); male();
+    }
+    var zeit = 20, letzte = 0, rest = 0, lauf = 0, naechster = 5, bild = 0;
+    function male() {
+        if (!gl) return;
+        packe(); gl.activeTexture(gl.TEXTURE0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, NX, NY, 0, gl.RGBA, gl.UNSIGNED_BYTE, hoehen);
+        gl.uniform1f(ort.zeit, zeit); var l = []; blaetter.forEach(function (b) { l.push(b.u * B, b.v * H, Math.cos(b.w) * b.r, Math.sin(b.w) * b.r); });
+        gl.uniform4fv(ort.blatt, new Float32Array(l)); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    function takt(t) {
+        lauf = requestAnimationFrame(takt); bild++;
+        if (energie < 0.004 && bild % 2) return; // stilles Wasser: halbe Bildrate reicht
+        var dt = Math.min(0.06, (t - letzte) / 1000 || 0); letzte = t; zeit += dt; rest += dt;
+        if (zeit - 20 > naechster) { wirf((0.12 + Math.random() * 0.76) * B, (0.1 + Math.random() * 0.7) * H, 0.07); naechster = zeit - 20 + 6 + Math.random() * 7; }
+        if (energie > 0.0008 || quellen.length) { while (rest >= 1 / 60) { schritt(); rest -= 1 / 60; } } else rest = 0;
+        treibe(dt, zeit); male();
+    }
+    function schalte() { cancelAnimationFrame(lauf); lauf = 0; if (gl && !document.hidden && !ruhig.matches) { letzte = performance.now(); rest = 0; lauf = requestAnimationFrame(takt); } }
+    function stein(x, y, k) {
+        if (!gl) return;
+        if (ruhig.matches) { gitter(); wirf(x, y, 0.30); for (var i = 0; i < 74; i++) schritt(); male(); return; } // ein stehendes Bild der Ringe
+        wirf(x, y, k); naechster = zeit - 20 + 9;
+    }
+
+    var zieht = null;
+    c.addEventListener('pointerdown', function (e) { if (e.button) return; zieht = { id: e.pointerId, x: e.clientX, y: e.clientY }; stein(e.clientX, e.clientY, 0.30); });
+    c.addEventListener('pointermove', function (e) {
+        if (!zieht || e.pointerId !== zieht.id || ruhig.matches) return;
+        if (Math.hypot(e.clientX - zieht.x, e.clientY - zieht.y) > 26) { zieht.x = e.clientX; zieht.y = e.clientY; stein(e.clientX, e.clientY, 0.09); }
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (n) { c.addEventListener(n, function () { zieht = null; }); });
+    var zx = 0.5, zy = 0.45; function zeigeZiel() { ziel.style.transform = 'translate(' + zx * B + 'px,' + zy * H + 'px)'; }
+    c.addEventListener('keydown', function (e) {
+        var s = 0.04, k = e.key;
+        if (k === 'ArrowLeft') zx -= s; else if (k === 'ArrowRight') zx += s; else if (k === 'ArrowUp') zy -= s; else if (k === 'ArrowDown') zy += s;
+        else if (k === 'Enter' || k === ' ') { if (!e.repeat) stein(zx * B, zy * H, 0.30); } else return;
+        e.preventDefault(); zx = Math.max(0.04, Math.min(0.96, zx)); zy = Math.max(0.04, Math.min(0.96, zy)); zeigeZiel();
+    });
+    document.addEventListener('visibilitychange', schalte); if (ruhig.addEventListener) ruhig.addEventListener('change', schalte);
+    c.addEventListener('webglcontextlost', function (e) { e.preventDefault(); cancelAnimationFrame(lauf); });
+    c.addEventListener('webglcontextrestored', function () { bau(); passe(); schalte(); });
+    var warte; addEventListener('resize', function () { clearTimeout(warte); warte = setTimeout(function () { passe(); zeigeZiel(); }, 120); });
+
+    bau(); passe(); zeigeZiel();
+    var i, zu = /[?&]zustand=2/.test(location.search);
+    if (zu && gl) { wirf(B * 0.33, H * 0.36, 0.30); for (i = 0; i < 34; i++) schritt(); wirf(B * 0.68, H * 0.52, 0.30); for (i = 0; i < 62; i++) schritt(); male(); }
+    else { if (ruhig.matches && gl) stein(B * 0.7, H * 0.3); schalte(); }
+})();
+</script>
+</body>
+</html>

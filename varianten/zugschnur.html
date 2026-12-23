@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#1f2a39">
+<title>DKMN</title>
+<style>
+    /* 31 Zugschnur - Idee: ein Zimmer in der Daemmerung, eine Lampe mit Zugschnur; zieht man daran, traegt der Schirm DKMN
+       und wirft die Buchstaben weich an die Wand. Der Zustand bleibt in diesem Browser erhalten.
+       Schrift: Perpetua Titling MT (Windows mit Office), sonst Perpetua / Baskerville / Georgia. */
+    :root { --schrift: 'Perpetua Titling MT', Perpetua, Baskerville, 'Libre Baskerville', Georgia, serif; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #1f2a39; }
+    body { height: 100vh; height: 100dvh; min-height: 320px; position: relative; overflow: hidden; color: #c9d4e2;
+        font: 400 1.15rem/1.35 Perpetua, Baskerville, Georgia, serif; -webkit-text-size-adjust: 100%; }
+    body.an { color: #ffe9c4; }
+    .nurleser { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #zug { position: absolute; width: 72px; height: 150px; padding: 0; border: 0; background: none; cursor: grab; touch-action: none;
+        border-radius: 36px; -webkit-tap-highlight-color: transparent; }
+    #zug:active { cursor: grabbing; }
+    :focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+    #zug:focus-visible { outline-color: #fff; }
+    footer { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 2rem;
+        padding: 0 clamp(1.1rem, 3vw, 2.6rem) calc(.35rem + env(safe-area-inset-bottom)); transition: color .3s; }
+    footer p { margin: 0; }
+    footer a { color: inherit; display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; text-underline-offset: .22em; }
+    .entwurf { font-size: .92rem; }
+    @media (max-width: 599px) { footer { gap: 0 1rem; font-size: 1.05rem; } }
+</style>
+</head>
+<body>
+<h1 class="nurleser" translate="no">DKMN</h1>
+<canvas id="c" role="img" aria-label="Ein dunkles Zimmer mit einer Hängelampe"></canvas>
+<button type="button" id="zug" aria-pressed="false" aria-label="Zugschnur der Lampe"></button>
+<footer><p id="satz">Zieh an der Schnur.</p><p class="entwurf"></p></footer>
+<script>
+(function () {
+    'use strict';
+    var c = document.getElementById('c'), x = c.getContext('2d'), zug = document.getElementById('zug'), satz = document.getElementById('satz');
+    var ruhig = matchMedia('(prefers-reduced-motion: reduce)'), TITEL = '"Perpetua Titling MT", Perpetua, Baskerville, Georgia, serif';
+    var W, H, dpr, M = {}, ebene = {}, licht = false, t = 0;
+    try { licht = localStorage.getItem('dkmn-lampe') === '1'; } catch (e) { }
+    if (/[?&]zustand=2/.test(location.search)) { licht = true; }
+    if (/[?&]zustand=1/.test(location.search)) { licht = false; }
+    t = licht ? 1 : 0;
+
+    function flaeche(malen) {
+        var k = document.createElement('canvas'), z = k.getContext('2d');
+        k.width = c.width; k.height = c.height; z.scale(dpr, dpr); malen(z); return k;
+    }
+    function verlauf(z, art, stufen) {
+        var g = art.length === 4 ? z.createLinearGradient(art[0], art[1], art[2], art[3]) : z.createRadialGradient(art[0], art[1], art[2], art[3], art[4], art[5]);
+        stufen.forEach(function (s) { g.addColorStop(s[0], s[1]); }); return g;
+    }
+    // weich gezeichnet ueber den Schatten (ctx.filter fehlt in aelterem Safari): die Form liegt weit ausserhalb, nur der Schatten faellt ins Bild
+    function weich(z, farbe, unschaerfe, form) {
+        z.save(); z.shadowColor = farbe; z.shadowBlur = unschaerfe * dpr; z.shadowOffsetX = 3 * W * dpr; z.translate(-3 * W, 0); z.fillStyle = '#000'; z.strokeStyle = '#000'; form(z); z.restore();
+    }
+    var rausch = (function () {
+        var k = document.createElement('canvas'), z = k.getContext('2d'), n = 160, s = 7; k.width = k.height = n;
+        var d = z.createImageData(n, n);
+        for (var i = 0; i < d.data.length; i += 4) { s = (s * 16807) % 2147483647; var v = s % 256; d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = 15; }
+        z.putImageData(d, 0, 0); return k;
+    })();
+
+    function masse() {
+        var hoch = H > W;
+        M.hoch = hoch; M.cx = Math.round(W * (hoch ? .5 : .47));
+        M.sb = Math.min(W * .66, H * .52, 480);               // Breite des Schirms unten
+        M.sh = M.sb * .5;
+        M.so = hoch ? H * .1 : H * .085;                      // Oberkante des Schirms
+        M.su = M.so + M.sh;
+        M.boden = Math.round(H - Math.max(96, H * .15));      // Fussleiste unten
+        M.buchst = Math.min(W * (hoch ? .235 : .19), (M.boden - M.su) * .56);
+        M.wort = M.su + (M.boden - M.su) * (hoch ? .4 : .56);
+        M.schnur = Math.max(110, (M.boden - M.su) * (hoch ? .66 : .6));
+    }
+
+    // Holzstuhl von der Seite; f = Farbe
+    function stuhl(z, px, py, h, f) {
+        z.save(); z.translate(px, py); z.scale(h / 100, h / 100); z.strokeStyle = f; z.fillStyle = f; z.lineCap = 'round'; z.lineJoin = 'round';
+        z.lineWidth = 3.4; z.beginPath(); z.moveTo(31, -100); z.quadraticCurveTo(25, -70, 23, -48); z.quadraticCurveTo(24, -24, 31, 0); z.stroke();
+        z.beginPath(); z.moveTo(-20, -47); z.quadraticCurveTo(-22, -22, -26, 0); z.stroke();
+        z.lineWidth = 2.2; z.beginPath(); z.moveTo(-23, -20); z.lineTo(26, -20); z.moveTo(-22, -30); z.lineTo(25, -30); z.stroke();
+        z.beginPath(); z.moveTo(-25, -50); z.quadraticCurveTo(0, -46.5, 26, -50.5); z.lineTo(26, -45.5); z.quadraticCurveTo(0, -42.5, -25, -45.5); z.closePath(); z.fill();
+        z.lineWidth = 5; z.beginPath(); z.moveTo(30.4, -98); z.lineTo(28, -84); z.stroke();
+        z.restore();
+    }
+
+    function zimmer(z, an) {
+        var b = M.boden, r = Math.hypot(W, H);
+        // Wand
+        z.fillStyle = an ? verlauf(z, [M.cx, M.su, 0, M.cx, M.su, r * .72], [[0, '#edc98f'], [.22, '#d9ab74'], [.5, '#a87454'], [.8, '#6b4840'], [1, '#463236']])
+            : verlauf(z, [0, 0, W, H], [[0, '#41546c'], [.45, '#2f3f55'], [1, '#1d2736']]);
+        z.fillRect(0, 0, W, b);
+        if (an) {   // Licht nach oben und unten aus dem offenen Schirm
+            var o = M.sb * .42, u = M.sb * .5, d = (b - M.su);
+            weich(z, 'rgba(255,226,165,.55)', M.sb * .12, function (q) { q.beginPath(); q.moveTo(M.cx - o, M.so); q.lineTo(M.cx - o - M.so * 1.7, -20); q.lineTo(M.cx + o + M.so * 1.7, -20); q.lineTo(M.cx + o, M.so); q.fill(); });
+            weich(z, 'rgba(255,219,152,.42)', M.sb * .16, function (q) { q.beginPath(); q.moveTo(M.cx - u * .9, M.su); q.quadraticCurveTo(M.cx - u - d * .5, M.su + d * .35, M.cx - u - d * .72, b + 40); q.lineTo(M.cx + u + d * .72, b + 40); q.quadraticCurveTo(M.cx + u + d * .5, M.su + d * .35, M.cx + u * .9, M.su); q.fill(); });
+        } else {    // Abendlicht durch ein Fenster, schraeg auf der Wand
+            var fb = Math.min(W * .3, H * .3), fh = fb * 1.5, fx = M.hoch ? W * .02 : W * .1, fy = M.hoch ? H * .43 : H * .3;
+            weich(z, 'rgba(150,178,205,.4)', 9, function (q) {
+                for (var i = 0; i < 2; i++) { for (var j = 0; j < 2; j++) {
+                    var l = fx + i * fb * .53, tp = fy + j * fh * .52, s = fb * .47, hh = fh * .47, n = .22;
+                    q.beginPath(); q.moveTo(l, tp + i * fb * .53 * n); q.lineTo(l + s, tp + (i * fb * .53 + s) * n); q.lineTo(l + s, tp + (i * fb * .53 + s) * n + hh); q.lineTo(l, tp + i * fb * .53 * n + hh); q.fill();
+                } }
+            });
+        }
+        // Boden: Dielen
+        z.fillStyle = an ? verlauf(z, [M.cx, b, 0, M.cx, b, Math.max(W * .62, 380)], [[0, '#7d5034'], [.6, '#59382a'], [1, '#3c2823']]) : verlauf(z, [0, b, W, H], [[0, '#26303e'], [1, '#151c27']]);
+        z.fillRect(0, b, W, H - b);
+        z.strokeStyle = an ? 'rgba(38,18,10,.5)' : 'rgba(8,12,19,.55)'; z.lineWidth = 1.2;
+        for (var k = -14; k <= 14; k++) { z.beginPath(); z.moveTo(M.cx + k * W * .075 + 9, b); z.lineTo(M.cx + (k * W * .075 + 9) * 1.75, H); z.stroke(); }
+        // Fussleiste
+        var fl = Math.max(13, H * .024);
+        z.fillStyle = an ? verlauf(z, [M.cx, b, 0, M.cx, b, r * .55], [[0, '#f3d7a6'], [.6, '#b98a66'], [1, '#6b4a40']]) : '#3a4a60'; z.fillRect(0, b - fl, W, fl);
+        z.fillStyle = an ? 'rgba(70,35,18,.55)' : 'rgba(10,15,24,.6)'; z.fillRect(0, b - 1.5, W, 3); z.fillRect(0, b - fl - 1, W, 1.2);
+        // Stuhl mit Schatten
+        var sh = Math.min((b - M.su) * .5, H * .3, W * .37), sx = M.hoch ? W * .84 : Math.min(W * .84, M.cx + W * .37), sy = b + (H - b) * .16;
+        if (an) { weich(z, 'rgba(70,32,18,.55)', 7, function (q) { stuhl(q, sx + sh * .2, sy - sh * .05, sh * 1.05, '#000'); }); }
+        weich(z, an ? 'rgba(25,10,5,.6)' : 'rgba(5,8,14,.55)', 6, function (q) { q.beginPath(); q.ellipse(sx + sh * (an ? .1 : 0), sy + 1, sh * .4, sh * .035, 0, 0, 7); q.fill(); });
+        stuhl(z, sx, sy, sh, an ? '#3d2318' : '#111823');
+        z.fillStyle = z.createPattern(rausch, 'repeat'); z.fillRect(0, 0, W, H);
+    }
+
+    function wurf(z) {   // die Buchstaben an der Wand
+        z.font = '400 ' + M.buchst + 'px ' + TITEL; z.textAlign = 'center'; z.textBaseline = 'alphabetic';
+        var schritt = M.buchst * (M.hoch ? .99 : 1.06), hoehe = M.wort + M.buchst * .34, breit = z.measureText('M').width;
+        if (schritt * 3 + breit > W * .94) { schritt = (W * .94 - breit) / 3; }
+        function wort(q) { q.font = z.font; q.textAlign = 'center'; q.textBaseline = 'alphabetic'; 'DKMN'.split('').forEach(function (b, i) { q.fillText(b, W / 2 + (M.cx - W / 2) + (i - 1.5) * schritt, hoehe); }); }
+        weich(z, 'rgba(255,240,200,.55)', M.buchst * .14, wort);
+        weich(z, 'rgba(255,246,216,.95)', M.buchst * .035, wort);
+    }
+
+    function lampe(z, an) {   // gezeichnet um den Aufhaengepunkt (cx, 0)
+        var o = M.sb * .42, u = M.sb * .5, ro = M.sb * .028, ru = M.sb * .045, cx = M.cx;
+        z.strokeStyle = an ? '#4b3226' : '#141b26'; z.lineWidth = 2.6; z.beginPath(); z.moveTo(cx, -30); z.lineTo(cx, M.so - ro * .7); z.stroke();
+        // Blick von unten in den Schirm
+        z.fillStyle = an ? '#fff6da' : '#18202c'; z.beginPath(); z.ellipse(cx, M.su, u, ru, 0, 0, 7); z.fill();
+        function koerper() { z.beginPath(); z.moveTo(cx - o, M.so); z.ellipse(cx, M.so, o, ro * .7, 0, Math.PI, 2 * Math.PI); z.lineTo(cx + u, M.su); z.ellipse(cx, M.su, u, ru, 0, 2 * Math.PI, Math.PI, true); z.closePath(); }
+        koerper();
+        z.fillStyle = an ? verlauf(z, [cx - u, 0, cx + u, 0], [[0, '#b9713a'], [.16, '#dc9a55'], [.5, '#f6c67e'], [.84, '#dc9a55'], [1, '#b9713a']])
+            : verlauf(z, [cx - u, 0, cx + u, 0], [[0, '#8495a8'], [.3, '#6f8094'], [.75, '#4b5a6d'], [1, '#354254']]);
+        z.fill();
+        z.save(); koerper(); z.clip();
+        if (an) { z.fillStyle = verlauf(z, [cx, M.so + M.sh * .55, 0, cx, M.so + M.sh * .55, M.sb * .5], [[0, 'rgba(255,241,200,.75)'], [.5, 'rgba(255,222,150,.28)'], [1, 'rgba(255,210,130,0)']]); z.fillRect(cx - u, M.so - 10, 2 * u, M.sh + 30); }
+        z.strokeStyle = an ? 'rgba(120,60,20,.09)' : 'rgba(10,18,30,.12)'; z.lineWidth = 1;   // Leinen
+        for (var i = -60; i <= 60; i++) { var s = Math.sin(i / 60 * Math.PI / 2); z.beginPath(); z.moveTo(cx + s * o, M.so - 8); z.lineTo(cx + s * u, M.su + 12); z.stroke(); }
+        z.restore();
+        // Buchstaben, um die Rundung gelegt
+        var g = M.sb * .235, mitte = M.so + M.sh * .5 + g * .36; z.font = '400 ' + g + 'px ' + TITEL; z.textAlign = 'center'; z.textBaseline = 'alphabetic';
+        'DKMN'.split('').forEach(function (b, i) { var w = (i - 1.5) * .5; z.save(); z.translate(cx + Math.sin(w) * M.sb * .46, mitte - Math.cos(w) * ru * .5); z.scale(Math.cos(w) * .5 + .5, 1);
+            if (an) { z.fillStyle = '#fffbe9'; z.lineWidth = 2; z.strokeStyle = 'rgba(150,78,28,.5)'; z.strokeText(b, 0, 0); } else { z.fillStyle = '#1d2836'; }
+            z.fillText(b, 0, 0); z.restore(); });
+        // Einfassung
+        z.lineWidth = Math.max(3, M.sb * .014); z.strokeStyle = an ? '#a35a2a' : '#2a3646';
+        z.beginPath(); z.ellipse(cx, M.so, o, ro * .7, 0, Math.PI, 2 * Math.PI); z.stroke();
+        z.beginPath(); z.ellipse(cx, M.su, u, ru, 0, Math.PI, 2 * Math.PI); z.stroke();
+        z.lineWidth *= .5; z.beginPath(); z.ellipse(cx, M.su, u, ru, 0, 0, Math.PI); z.stroke();
+    }
+
+    function baue() {
+        dpr = Math.min(2, window.devicePixelRatio || 1); W = document.body.clientWidth; H = document.body.clientHeight;
+        c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); masse();
+        ebene.wAus = flaeche(function (z) { zimmer(z, false); }); ebene.wAn = flaeche(function (z) { zimmer(z, true); });
+        ebene.wurf = flaeche(wurf); ebene.lAus = flaeche(function (z) { lampe(z, false); }); ebene.lAn = flaeche(function (z) { lampe(z, true); });
+        seilNeu(); zug.style.left = (M.cx - 36) + 'px'; zug.style.top = (M.su + M.schnur - 100) + 'px';
+        male();
+    }
+
+    // ---------- Schnur: Punktkette (Verlet), Lampe: gedaempftes Pendel ----------
+    var N = 14, seil = [], winkel = 0, tempo = 0, griff = null, ausgeloest = false, selbst = 0;
+    function anker() { return { x: M.cx - Math.sin(winkel) * M.su, y: Math.cos(winkel) * M.su + M.sb * .02 }; }
+    function seilNeu() { seil = []; for (var i = 0; i < N; i++) { var y = M.su + M.sb * .02 + M.schnur * i / (N - 1); seil.push({ x: M.cx, y: y, a: M.cx, b: y }); } }
+    function rechne(dt) {
+        tempo += (-winkel * 26 - tempo * 1.1) * dt; winkel += tempo * dt;
+        var l = M.schnur / (N - 1), a = anker(), i, k, p, vx, vy;
+        for (i = 1; i < N; i++) { p = seil[i]; vx = (p.x - p.a) * .988; vy = Math.max(-2.2, (p.y - p.b) * .988); p.a = p.x; p.b = p.y; p.x += vx; p.y += vy + 2600 * dt * dt; }
+        var e = seil[N - 1], zug_ = null;
+        if (griff) { zug_ = griff; } else if (selbst > 0) { selbst -= dt; zug_ = { x: M.cx, y: M.su + M.schnur + 62 * Math.sin(Math.min(1, (.26 - selbst) / .2) * Math.PI / 2) }; }
+        for (k = 0; k < 14; k++) {
+            seil[0].x = a.x; seil[0].y = a.y;
+            if (zug_) { var dx = zug_.x - a.x, dy = zug_.y - a.y, d = Math.hypot(dx, dy) || 1, max = M.schnur + 74, f = Math.min(1, max / d); e.x = a.x + dx * f; e.y = a.y + dy * f; }
+            for (i = 0; i < N - 1; i++) {
+                var q = seil[i], r = seil[i + 1], ex = r.x - q.x, ey = r.y - q.y, w = Math.hypot(ex, ey) || 1, weg = (w - l) / w * .5;
+                if (zug_ && w < l * 1.6 && w > l) { weg *= .5; }
+                if (i > 0) { q.x += ex * weg; q.y += ey * weg; } else { weg *= 2; }
+                if (!(zug_ && i === N - 2)) { r.x -= ex * weg; r.y -= ey * weg; }
+            }
+        }
+        if (zug_) {
+            var laenge = Math.hypot(e.x - a.x, e.y - a.y) - M.schnur;
+            if (laenge > 44 && !ausgeloest) { ausgeloest = true; schalte((e.x - a.x) / M.schnur); }
+            if (laenge < 14) { ausgeloest = false; }
+        } else { ausgeloest = false; }
+        var zielT = licht ? 1 : 0; t += (zielT - t) * Math.min(1, dt * (licht ? 16 : 9)); if (Math.abs(zielT - t) < .004) { t = zielT; }
+    }
+    function male() {
+        x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.drawImage(ebene.wAus, 0, 0);
+        if (t > 0) { x.globalAlpha = t; x.drawImage(ebene.wAn, 0, 0); x.globalAlpha = t * t; x.drawImage(ebene.wurf, -winkel * M.wort * 2.4 * dpr, 0); }
+        x.globalAlpha = 1; x.setTransform(dpr, 0, 0, dpr, 0, 0);
+        lampeZeigen(); schnur();
+    }
+    function lampeZeigen() {
+        x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.translate(M.cx * dpr, 0); x.rotate(winkel); x.translate(-M.cx * dpr, 0);
+        x.drawImage(ebene.lAus, 0, 0); if (t > 0) { x.globalAlpha = t; x.drawImage(ebene.lAn, 0, 0); } x.restore();
+    }
+    function schnur() {
+        var e = seil[N - 1], v = seil[N - 3], w = Math.atan2(e.x - v.x, e.y - v.y);
+        x.strokeStyle = t > .5 ? '#5a3322' : '#93a4b8'; x.lineWidth = 2; x.lineCap = 'round'; x.lineJoin = 'round';
+        x.beginPath(); x.moveTo(seil[0].x, seil[0].y); for (var i = 1; i < N - 1; i++) { x.quadraticCurveTo(seil[i].x, seil[i].y, (seil[i].x + seil[i + 1].x) / 2, (seil[i].y + seil[i + 1].y) / 2); } x.lineTo(e.x, e.y); x.stroke();
+        x.save(); x.translate(e.x, e.y); x.rotate(-w);   // gedrechselter Holzgriff
+        var g = x.createLinearGradient(-9, 0, 9, 0); (t > .5 ? ['#e3a765', '#a4602f', '#5e2f17'] : ['#c2cddb', '#8494a8', '#4c5a6c']).forEach(function (f, i) { g.addColorStop(i / 2, f); });
+        x.fillStyle = g; x.beginPath(); x.moveTo(-3, -4); x.lineTo(3, -4); x.bezierCurveTo(5, 8, 10, 12, 10, 24); x.bezierCurveTo(10, 34, 5, 37, 0, 37); x.bezierCurveTo(-5, 37, -10, 34, -10, 24); x.bezierCurveTo(-10, 12, -5, 8, -3, -4); x.fill();
+        x.restore();
+    }
+    function sage() {
+        document.body.classList.toggle('an', licht); zug.setAttribute('aria-pressed', licht);
+        satz.textContent = licht ? 'Noch mal ziehen.' : 'Zieh an der Schnur.';
+        c.setAttribute('aria-label', licht ? 'Die Lampe brennt. Auf dem Schirm steht DKMN, die Buchstaben leuchten groß an der Wand.' : 'Ein dunkles Zimmer mit einer Hängelampe');
+        document.querySelector('meta[name=theme-color]').content = licht ? '#7a5145' : '#1f2a39';
+    }
+    function schalte(seite) {
+        licht = !licht; tempo += (seite || 0) * .5 + (ruhig.matches ? 0 : .11); sage();
+        try { localStorage.setItem('dkmn-lampe', licht ? '1' : '0'); } catch (e) { }
+    }
+
+    var lauf = 0, letzte = 0, rest = 0;
+    function bild(z) {
+        lauf = 0; rest += Math.max(0, Math.min(60, z - letzte)) / 1000; letzte = z;
+        while (rest > 1 / 120) { rechne(1 / 120); rest -= 1 / 120; }
+        male();
+        var e = seil[N - 1], ruhe = !griff && selbst <= 0 && t === (licht ? 1 : 0) && Math.abs(tempo) + Math.abs(winkel) < .0006 && Math.abs(e.x - e.a) + Math.abs(e.y - e.b) < .004;
+        if (!ruhe) { weiter(); }
+    }
+    function weiter() { if (!lauf && !document.hidden) { lauf = requestAnimationFrame(bild); } }
+    function los() { if (!lauf) { letzte = performance.now(); rest = 0; } weiter(); }
+
+    function ort(e) { var r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+    var start = null, gezogen = false;
+    zug.addEventListener('pointerdown', function (e) {
+        if (e.button) { return; } try { zug.setPointerCapture(e.pointerId); } catch (f) { }
+        var p = ort(e), k = seil[N - 1]; start = { x: p.x, y: p.y, dx: k.x - p.x, dy: k.y - p.y }; gezogen = false; if (!ruhig.matches) { griff = { x: k.x, y: k.y }; los(); }
+    });
+    zug.addEventListener('pointermove', function (e) { if (!start) { return; } var p = ort(e); if (Math.hypot(p.x - start.x, p.y - start.y) > 7) { gezogen = true; } if (griff) { griff = { x: p.x + start.dx, y: p.y + start.dy }; los(); } });
+    function lass() { start = null; griff = null; los(); }
+    zug.addEventListener('pointerup', lass); zug.addEventListener('pointercancel', lass);
+    zug.addEventListener('click', function (e) {
+        if (gezogen && e.detail) { gezogen = false; if (!ruhig.matches) { return; } }
+        if (ruhig.matches) { schalte(0); t = licht ? 1 : 0; winkel = tempo = 0; male(); } else { selbst = .26; los(); }
+    });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { los(); } });
+    addEventListener('resize', baue);
+    sage(); baue();
+    if (!ruhig.matches) { seil[N - 1].a -= .9; los(); }   // die Schnur pendelt beim Oeffnen kurz
+    if (/[?&]zieh/.test(location.search)) { setTimeout(function () { zug.click(); }, 300); }
+})();
+</script>
+</body>
+</html>

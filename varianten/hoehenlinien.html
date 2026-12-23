@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<!--
+    78 Hoehenlinien
+    Idee:    Eine Landkarte nur aus Hoehenlinien; das Gelaende steigt mit steilen Flanken zu vier Hochflaechen auf: DKMN.
+             Der Zeiger hebt einen Berg, die Linien weichen aus und sinken langsam zurueck.
+    Technik: WebGL2. Hoehenfeld = Rauschgelaende (Gitter, CPU) + traege Erdkruste (Feder-Masse-Gitter, CPU) + Buchstabenflanken aus einem
+             Abstandsfeld. Der Shader liest beide Gitter bikubisch und zieht jede Linie analytisch in fester Strichstaerke. Hoehenzahlen
+             laufen auf ihrer Linie mit (Newton-Schritt auf die Hoehe) und unterbrechen sie. Buchstaben selbst gezeichnet.
+    Schalter: ?ruhe = Ruhebild, ?moment=1..4 = eingefrorene Augenblicke.
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#e8edec">
+<title>DKMN</title>
+<style>
+    :root { --grund: #e8edec; --schrift: #4b3527; --fokus: #4b3527; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--grund); }
+    body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+    h1 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #bild { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; cursor: crosshair; }
+    #bild:focus-visible { box-shadow: inset 0 0 0 2px var(--fokus); }
+    .ersatz { position: absolute; inset: 0; margin: auto; width: 74%; height: 74%; display: none; }
+    .kein-gl .ersatz { display: block; }
+    .kein-gl #bild { visibility: hidden; }
+    .fuss { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; pointer-events: none;
+        padding: 0 calc(22px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(22px + env(safe-area-inset-left));
+        font: 400 12px/1.4 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; letter-spacing: .02em; color: var(--schrift); }
+    .fuss a { color: inherit; text-decoration: none; pointer-events: auto; padding: 10px 14px 10px 0; margin: -10px 0; }
+    .fuss a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .fuss a:focus-visible { outline: 2px solid var(--fokus); outline-offset: 2px; }
+    .fuss { padding: 0 30px calc(13px + env(safe-area-inset-bottom)); }
+    @media (max-width: 700px) { .fuss { padding: 0 16px calc(11px + env(safe-area-inset-bottom)); } }
+    .kote { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0; transition: opacity .5s; color: #3c2a1e;
+        font: 600 13px/1 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .kote i { position: absolute; left: -3px; top: -3px; width: 6px; height: 6px; border-radius: 50%; background: #3c2a1e; }
+    .kote b { position: absolute; left: 11px; top: -21px; font-weight: 600; padding: 2px 4px; background: #e8edecd9; border-radius: 2px; }
+    .kote.da { opacity: 1; }
+</style>
+</head>
+<body>
+<h1>DKMN</h1>
+<canvas id="bild" role="img" aria-label="Höhenlinienkarte, in der vier Hochflächen die Buchstaben DKMN bilden" tabindex="0"></canvas>
+<div class="kote" aria-hidden="true"><i></i><b></b></div>
+<svg class="ersatz" aria-hidden="true"></svg>
+<div class="fuss"><span></span></div>
+<script>
+(function () {
+    'use strict';
+    // ---------- Gemeinsames: Schalter, eigene Buchstaben, Hilfen ----------
+    const ARG = new URLSearchParams(location.search);
+    const RUHE = ARG.has('ruhe'), MOMENT = parseInt(ARG.get('moment') || '0', 10) || 0, STARR = RUHE || MOMENT > 0;
+    const wenigBewegung = matchMedia('(prefers-reduced-motion: reduce)');
+    const klemme = (x, a, b) => x < a ? a : x > b ? b : x;
+    const weich = (a, b, x) => { x = klemme((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+
+    // Vier selbst gezeichnete Versalien einer kraeftigen Grotesk. Versalhoehe 1, y nach oben, Punkte im Umlauf.
+    function bogen(a, b, c, d, n) {
+        const r = [];
+        for (let i = 1; i <= n; i++) {
+            const t = i / n, s = 1 - t, p = s * s * s, q = 3 * s * s * t, u = 3 * s * t * t, v = t * t * t;
+            r.push([p * a[0] + q * b[0] + u * c[0] + v * d[0], p * a[1] + q * b[1] + u * c[1] + v * d[1]]);
+        }
+        return r;
+    }
+    const GLYPHEN = {
+        D: { w: .765, k: [
+            [[0, 0], [0, 1], [.335, 1], ...bogen([.335, 1], [.595, 1], [.765, .81], [.765, .5], 26), ...bogen([.765, .5], [.765, .19], [.595, 0], [.335, 0], 26)],
+            [[.205, .172], [.32, .172], ...bogen([.32, .172], [.468, .172], [.552, .292], [.552, .5], 22), ...bogen([.552, .5], [.552, .708], [.468, .828], [.32, .828], 22), [.205, .828]] ] },
+        K: { w: .79, k: [[[0, 0], [0, 1], [.205, 1], [.205, .6], [.505, 1], [.755, 1], [.43, .5667], [.79, 0], [.54, 0], [.2947, .3863], [.205, .2667], [.205, 0]]] },
+        M: { w: .93, k: [[[0, 0], [0, 1], [.287, 1], [.465, .285], [.643, 1], [.93, 1], [.93, 0], [.735, 0], [.735, .705], [.556, 0], [.374, 0], [.195, .705], [.195, 0]]] },
+        N: { w: .76, k: [[[0, 0], [0, 1], [.235, 1], [.56, .36], [.56, 1], [.76, 1], [.76, 0], [.525, 0], [.2, .64], [.2, 0]]] }
+    };
+    // Setzt DKMN in einer Zeile oder als DK / MN (auf gleiche Breite gebracht). Ursprung = Mitte des Satzes.
+    function setze(zweizeilig, luft) {
+        const zeilen = zweizeilig ? [['D', 'K', 1.07, .166], ['M', 'N', 1, .135]] : [['D', 'K', 'M', 'N']];
+        const aus = { konturen: [], b: 0, h: 0, buchstaben: [] };
+        const lege = (g, x, y, f) => {
+            const nr = aus.buchstaben.length;
+            aus.buchstaben.push({ g, x, y, b: GLYPHEN[g].w * f });
+            GLYPHEN[g].k.forEach((k, i) => aus.konturen.push({ nr, loch: i > 0, p: k.map(q => [x + q[0] * f, y + q[1]]) }));
+        };
+        if (zweizeilig) {
+            aus.h = 2 + luft;
+            zeilen.forEach((z, i) => {
+                const y = i ? 0 : 1 + luft, b1 = GLYPHEN[z[0]].w * z[2];
+                lege(z[0], 0, y, z[2]); lege(z[1], b1 + z[3], y, z[2]);
+                aus.b = Math.max(aus.b, b1 + z[3] + GLYPHEN[z[1]].w * z[2]);
+            });
+        } else {
+            const ab = [.1, .078, .14, 0]; let x = 0;
+            zeilen[0].forEach((g, i) => { lege(g, x, 0, 1); x += GLYPHEN[g].w + ab[i]; });
+            aus.b = x; aus.h = 1;
+        }
+        const mx = aus.b / 2, my = aus.h / 2;
+        aus.konturen.forEach(k => k.p.forEach(q => { q[0] -= mx; q[1] -= my; }));
+        aus.buchstaben.forEach(b => { b.x -= mx; b.y -= my; });
+        return aus;
+    }
+    // Vorzeichenbehafteter Abstand zum Satz (innen negativ), in Versalhoehen
+    function abstand(konturen, x, y) {
+        let d = 1e9, innen = false;
+        for (const k of konturen) {
+            const p = k.p;
+            for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+                const ax = p[j][0], ay = p[j][1], bx = p[i][0], by = p[i][1], ex = bx - ax, ey = by - ay, wx = x - ax, wy = y - ay;
+                let t = (wx * ex + wy * ey) / (ex * ex + ey * ey + 1e-12); t = t < 0 ? 0 : t > 1 ? 1 : t;
+                const qx = wx - ex * t, qy = wy - ey * t, e = qx * qx + qy * qy;
+                if (e < d) d = e;
+                if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) innen = !innen;
+            }
+        }
+        return innen ? -Math.sqrt(d) : Math.sqrt(d);
+    }
+    function ersatzbild(farbe) {
+        const s = setze(innerWidth < innerHeight * .95, .2), r = v => (v * 100).toFixed(1);
+        const weg = s.konturen.map(k => 'M' + k.p.map(q => r(q[0]) + ' ' + r(-q[1])).join('L') + 'Z').join('');
+        document.querySelector('.ersatz').innerHTML = '<path fill="' + farbe + '" fill-rule="evenodd" d="' + weg + '"/>';
+        document.querySelector('.ersatz').setAttribute('viewBox', [r(-s.b / 2), r(-s.h / 2), r(s.b), r(s.h)].join(' '));
+        document.documentElement.classList.add('kein-gl');
+    }
+    function programm(gl, vs, fs) {
+        const p = gl.createProgram();
+        [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(([t, q]) => {
+            const s = gl.createShader(t); gl.shaderSource(s, '#version 300 es\n' + q); gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+            gl.attachShader(p, s);
+        });
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+        const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+        for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); u[a] = gl.getUniformLocation(p, a); }
+        return { p, u };
+    }
+
+    let HUB = 9, FUSS = .15;                                        // Hochflaeche: Anstieg in Linien, Breite der Flanke
+    const KANTE = -.004, ABLAUF = 1.45, EBEN = .84, MITTEL = 27;      // Oberkante, Verlauf, Einebnung, mittlere Hoehe
+    const NAH = .3;                                                  // Abstandsfeld reicht so weit (Versalhoehen)
+
+    // ---------- Shader ----------
+    const VS = `in vec2 a; uniform vec2 uGr; uniform vec4 uZ; out vec2 vB; out vec2 vT;
+    void main() {                                                   // uZ = Mitte (px), Richtung*halbe Breite; Breite 0 = ganze Flaeche
+        vec2 p = a * uGr * .5 + uGr * .5; vT = a * .5 + .5;
+        if (uZ.z != 0. || uZ.w != 0.) p = uZ.xy + a.x * uZ.zw + a.y * vec2(-uZ.w, uZ.z) * .42;
+        vB = p; gl_Position = vec4(p / uGr * 2. - 1., 0., 1.);
+    }`;
+    const FS = `precision highp float; precision highp sampler2D;
+    uniform sampler2D uG, uS, uL;                                   // Gelaendegitter, Abstandsfeld, Zahlen
+    uniform vec2 uGr, uGm, uSm; uniform float uHub, uFuss, uE, uSt, uAuf, uZahl, uAlpha; uniform vec2 uO; uniform vec4 uRa, uAt;
+    in vec2 vB; in vec2 vT; out vec4 aus;
+    // bikubisch (B-Spline) mit vier linearen Zugriffen: stetige Kruemmung, keine sichtbaren Gitterzellen
+    vec4 kub(sampler2D t, vec2 x, vec2 n) {
+        x = x * n - .5; vec2 f = fract(x), i = x - f, f2 = f * f, f3 = f2 * f;
+        vec2 w0 = (1. - f) * (1. - f) * (1. - f) / 6., w1 = (4. - 6. * f2 + 3. * f3) / 6., w3 = f3 / 6., w2 = 1. - w0 - w1 - w3;
+        vec2 s0 = w0 + w1, s1 = w2 + w3, a = (i - .5 + w1 / s0) / n, b = (i + 1.5 + w3 / s1) / n;
+        return (texture(t, vec2(a.x, a.y)) * s0.x + texture(t, vec2(b.x, a.y)) * s1.x) * s0.y
+             + (texture(t, vec2(a.x, b.y)) * s0.x + texture(t, vec2(b.x, b.y)) * s1.x) * s1.y;
+    }
+    void main() {
+        vec2 p = (vB - .5 * uGr - uO) / uE;                         // Versalhoehen, Mitte des Satzes
+        vec4 g = kub(uG, p / uGm + .5, vec2(textureSize(uG, 0)));
+        vec2 dg = kub(uS, p / uSm + .5, vec2(textureSize(uS, 0))).rg;
+        // Erosion: Rinnen und Sporne in der Flanke, zur Oberkante hin null - die Buchstabenkante bleibt exakt
+        float d = dg.x + dg.y * smoothstep(0., .13, dg.x);
+        // Flanke: Oberkante knapp gerundet (zwei Pixel), Fuss laeuft aus; Ableitung gleich mitgerechnet
+        float x0 = (d - (${KANTE})) / uFuss, w = 1.3 * uSt / uE / uFuss;
+        float x = x0 < -w ? 0. : x0 < w ? (x0 + w) * (x0 + w) / (4. * w) : min(x0, 1.), dx = x0 < -w ? 0. : x0 < w ? (x0 + w) / (2. * w) : x0 < 1. ? 1. : 0.;
+        float r = pow(1. - x, ${ABLAUF}) * uAuf, dr = -${ABLAUF} * pow(max(1. - x, 1e-4), ${ABLAUF} - 1.) * dx / uFuss * uAuf;
+        float t = g.x + g.y, u = g.z + g.w;
+        float h = ${MITTEL}. + t * (1. - ${EBEN} * r) + u + uHub * r;
+        // Gefaelle ueber die Kettenregel aus glatten Groessen, dadurch keine Treppen an der Kante
+        vec2 gt = vec2(dFdx(t), dFdy(t)), gu = vec2(dFdx(u), dFdy(u)), gd = vec2(dFdx(d), dFdy(d));
+        gd *= min(1., 1.02 / (uE * length(gd) + 1e-6));
+        vec2 gr = gt * (1. - ${EBEN} * r) + gu + (uHub - ${EBEN} * t) * dr * gd; float gl = length(gr);
+        // Relief: Licht von Nordwest, wie auf amtlichen Karten
+        vec2 s = gr * uE * .036; vec3 n = normalize(vec3(-s, 1.));
+        float li = dot(n, normalize(vec3(-.55, .62, .95)));
+        float sch = (li - .754);
+        vec3 papier = vec3(.910, .931, .925);
+        vec3 f = mix(papier, vec3(.965, .962, .945), smoothstep(.0, .012, -dg.x - .004) * uAuf);
+        f += (h - 27.) * vec3(.0019, .0013, .0004);
+        f *= sch < 0. ? 1. + sch * vec3(.30, .275, .22) : vec3(1. + sch * .05);
+        // Linien: Abstand zur naechsten vollen Hoehe geteilt durch das Gefaelle = Pixel
+        float k = floor(h + .5), dh = abs(h - k), ab = dh / sqrt(gl * gl + .0011 / (uSt * uSt) * dh + 1e-9);
+        bool haupt = abs(k - 5. * floor(k / 5. + .5)) < .1;
+        float b = (haupt ? 1.75 : .82) * uSt;
+        float c = clamp(b * .5 + .5 - ab, 0., 1.) * min(1., b + .1);
+        if (!haupt) c *= mix(.35, 1., smoothstep(1.5, 3., 1. / (gl * uSt + 1e-5)));    // in Steilhaengen treten die Zwischenlinien zurueck
+        vec3 tinte = haupt ? vec3(.235, .152, .098) : vec3(.36, .255, .185);
+        vec2 e = min(vB - uRa.xy, uRa.zw - vB); float rand = min(e.x, e.y);
+        if (uZahl < .5) {
+            // Gitterkreuze der Landesvermessung
+            vec2 q = abs(fract(p / 1.0 + .5) - .5) * uE; float kr = min(q.x, q.y), la = max(q.x, q.y);
+            float kreuz = clamp(uSt * .3 + .5 - kr, 0., 1.) * step(la, 5. * uSt);
+            f = mix(f, vec3(.20, .42, .55), kreuz * .75);
+            f = mix(f, tinte, c);
+            // Kartenrand
+            float in_ = clamp(rand + .5, 0., 1.);
+            vec3 aussen = vec3(.910, .931, .925);
+            float li1 = clamp(uSt * .5 + .5 - abs(rand + uSt * .5), 0., 1.);
+            float li2 = clamp(uSt * 1. + .5 - abs(rand + uSt * 5.), 0., 1.) ;
+            vec2 tk = abs(fract(p / .5 + .5) - .5) * .5 * uE; float te = e.x < e.y ? tk.y : tk.x;
+            float zack = rand < 0. && rand > -5. * uSt && max(-e.x, -e.y) > 0. && !(e.x < 0. && e.y < 0.) ? clamp(uSt * .4 + .5 - te, 0., 1.) : 0.;
+            f = mix(aussen, f, in_);
+            f = mix(f, vec3(.235, .152, .098), max(zack, max(li1, li2 * step(max(-e.x, -e.y), 6.5 * uSt))));
+            aus = vec4(f, 1.);
+        } else {
+            vec2 m = abs(vT - .5) * 2.;
+            float dichte = texture(uL, uAt.xy + vT * uAt.zw).r;
+            float frei = smoothstep(1., .82, m.x) * smoothstep(1., .5, m.y);
+            f = mix(f, vec3(.235, .152, .098), dichte);
+            aus = vec4(f, frei * uAlpha);
+        }
+        aus.rgb += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 255.;
+    }`;
+
+    // ---------- Gelaende: Rauschen auf grobem Gitter ----------
+    const PERM = new Uint8Array(512);
+    let saat = 7; const zufall = () => (saat = (saat * 16807) % 2147483647) / 2147483647;
+    (function () { const q = []; for (let i = 0; i < 256; i++) q[i] = i; for (let i = 255; i > 0; i--) { const j = Math.floor(zufall() * (i + 1)); [q[i], q[j]] = [q[j], q[i]]; } for (let i = 0; i < 512; i++) PERM[i] = q[i & 255]; })();
+    const grad = (h, x, y, z) => { h &= 15; const u = h < 8 ? x : y, v = h < 4 ? y : h === 12 || h === 14 ? x : z; return ((h & 1) ? -u : u) + ((h & 2) ? -v : v); };
+    function rausch(x, y, z) {
+        const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z); x -= X; y -= Y; z -= Z;
+        const a = X & 255, b = Y & 255, c = Z & 255;
+        const u = x * x * x * (x * (x * 6 - 15) + 10), v = y * y * y * (y * (y * 6 - 15) + 10), w = z * z * z * (z * (z * 6 - 15) + 10);
+        const A = PERM[a] + b, B = PERM[a + 1] + b, AA = PERM[A] + c, AB = PERM[A + 1] + c, BA = PERM[B] + c, BB = PERM[B + 1] + c;
+        const l = (t, p, q) => p + t * (q - p);
+        return l(w, l(v, l(u, grad(PERM[AA], x, y, z), grad(PERM[BA], x - 1, y, z)), l(u, grad(PERM[AB], x, y - 1, z), grad(PERM[BB], x - 1, y - 1, z))),
+            l(v, l(u, grad(PERM[AA + 1], x, y, z - 1), grad(PERM[BA + 1], x - 1, y, z - 1)), l(u, grad(PERM[AB + 1], x, y - 1, z - 1), grad(PERM[BB + 1], x - 1, y - 1, z - 1))));
+    }
+    const gelaende = (x, y, t) => {
+        const wx = .22 * rausch(x * .8 + 9, y * .8, t * .5 + 4), wy = .22 * rausch(x * .8, y * .8 + 7, t * .5);
+        x += wx; y += wy;
+        const a = .8 * x + .6 * y, b = .8 * y - .6 * x, c = .5 * x - .866 * y, d = .5 * y + .866 * x;   // Oktaven gegeneinander gedreht
+        return 17 * rausch(a * .6 + 3.1, b * .6 + 1.7, t) + 7 * rausch(c * 1.25 + 11, d * 1.25 + 5, t * 1.3 + 2) + 1.7 * rausch(x * 2.7, y * 2.7 + 31, t * 1.7);
+    };
+
+    // ---------- Zustand ----------
+    const bild = document.getElementById('bild'), kote = document.querySelector('.kote'), koteText = kote.querySelector('b');
+    let gl, pr, puffer, texG, texS, texL, W = 0, H = 0, cw = 1, ch = 1, dpr = 1, stufe = 0, em = 100, oy = 0, satz, aufbauKz = '';
+    let nx = 1, ny = 1, gb = 1, gh = 1, G0, G1, U, V, Z, WW, feldBytes, naechste = 0, tau = 0, uhr = 0, auf = 1;
+    let sx = 1, sy = 1, sb = 1, sh = 1, SF, RA = [0, 0, 1, 1];
+    const TEMPO = .016;                                              // Tektonik: Rauschzeit je Sekunde
+    const STUFEN = [1, .8, .66, .55];
+    const halb = new Float32Array(1), halbI = new Uint32Array(halb.buffer);
+    function f16(v) {                                                // Gleitkomma 16 Bit
+        halb[0] = v; const x = halbI[0], s = (x >>> 16) & 0x8000, e = (x >>> 23) & 255, m = x & 0x7fffff;
+        if (e < 103) return s; if (e < 113) return s | ((m | 0x800000) >> (126 - e));
+        if (e > 142) return s | 0x7bff; return s | ((e - 112) << 10) | (m >> 13);
+    }
+
+    function glAufbau() {
+        gl = bild.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power', preserveDrawingBuffer: STARR });
+        if (!gl) throw new Error('kein WebGL2');
+        pr = programm(gl, VS, FS);
+        puffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, puffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+        const v = gl.createVertexArray(); gl.bindVertexArray(v);
+        const a = gl.getAttribLocation(pr.p, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+        [texG, texS, texL] = [0, 1, 2].map(i => {
+            const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t);
+            [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]
+                .forEach(e => gl.texParameteri(gl.TEXTURE_2D, e[0], e[1])); return t;
+        });
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        W = 0; aufbauKz = ''; groesse();
+    }
+
+    function groesse() {
+        cw = bild.clientWidth || innerWidth; ch = bild.clientHeight || innerHeight;
+        dpr = Math.max(.75, Math.min(devicePixelRatio || 1, 2, Math.max(1, Math.sqrt(3.6e6 / (cw * ch)))) * STUFEN[stufe]);
+        const w = Math.round(cw * dpr), h = Math.round(ch * dpr);
+        if (w === W && h === H) return;
+        W = bild.width = w; H = bild.height = h; gl.viewport(0, 0, W, H);
+        const schmal = cw < 700, r = (schmal ? 14 : 28) * dpr, un = (schmal ? 40 : 46) * dpr;
+        RA = [r, un, W - r, H - r];
+        const hoch = cw < ch * .95; satz = setze(hoch, .24);
+        em = Math.min(W * (hoch ? .74 : .76) / satz.b, H * (hoch ? .66 : .58) / satz.h);
+        oy = (un - r) / 2;
+        const ecss = em / dpr; FUSS = klemme(48 / ecss, .165, .19); HUB = klemme(ecss / 32, 6, 9.5);
+        const kz = [cw, ch, hoch].join();
+        if (kz !== aufbauKz) { aufbauKz = kz; felder(); zahlenBogen(); }
+        else zahlenBogen();
+    }
+
+    // Gitter neu anlegen (Groesse, Drehung)
+    function felder() {
+        const bB = W / em, bH = H / em, zelle = klemme(10.5 / (em / dpr), .028, .08);
+        nx = Math.ceil(bB / zelle) + 8; ny = Math.ceil(bH / zelle) + 8; gb = nx * zelle; gh = ny * zelle;
+        const n = nx * ny;
+        G0 = new Float32Array(n); G1 = new Float32Array(n); U = new Float32Array(n); V = new Float32Array(n); Z = new Float32Array(n); WW = new Float32Array(n);
+        feldBytes = new Uint16Array(n * 4);
+        for (let j = 0; j < ny; j++) reihe(G0, j, tau), reihe(G1, j, tau + TEMPO);
+        naechste = 0; uhr = 0;
+        // Abstandsfeld: nur im schmalen Band um die Umrisse gerechnet, Vorzeichen ueber Fuellregel
+        const sz = Math.max(1.6 / (em / dpr), .0052);
+        sb = satz.b + NAH * 2.4; sh = satz.h + NAH * 2.4; sx = Math.ceil(sb / sz); sy = Math.ceil(sh / sz); sb = sx * sz; sh = sy * sz;
+        SF = new Float32Array(sx * sy).fill(NAH);
+        const innen = new Uint8Array(sx * sy);
+        for (const k of satz.konturen) for (let i = 0, j = k.p.length - 1; i < k.p.length; j = i++) {
+            const ax = k.p[j][0] + sb / 2, ay = k.p[j][1] + sh / 2, bx = k.p[i][0] + sb / 2, by = k.p[i][1] + sh / 2;
+            const ex = bx - ax, ey = by - ay, l2 = ex * ex + ey * ey + 1e-12;
+            const x0 = Math.max(0, Math.floor((Math.min(ax, bx) - NAH) / sz)), x1 = Math.min(sx - 1, Math.ceil((Math.max(ax, bx) + NAH) / sz));
+            const y0 = Math.max(0, Math.floor((Math.min(ay, by) - NAH) / sz)), y1 = Math.min(sy - 1, Math.ceil((Math.max(ay, by) + NAH) / sz));
+            for (let y = y0; y <= y1; y++) {
+                const py = (y + .5) * sz;
+                for (let x = x0; x <= x1; x++) {
+                    const px = (x + .5) * sz, wx = px - ax, wy = py - ay; let t = (wx * ex + wy * ey) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+                    const qx = wx - ex * t, qy = wy - ey * t, d = Math.sqrt(qx * qx + qy * qy), o = y * sx + x; if (d < SF[o]) SF[o] = d;
+                }
+                if ((ay > py) !== (by > py)) {
+                    const kx = (bx - ax) * (py - ay) / (by - ay) + ax;
+                    for (let x = Math.max(0, Math.ceil(kx / sz - .5)); x < sx; x++) innen[y * sx + x] ^= 1;
+                }
+            }
+        }
+        const b = new Uint16Array(sx * sy * 2);
+        // Talgrund runden: ausserhalb der Kante das Abstandsfeld glaetten, Knicke zwischen zwei Flanken verschwinden
+        for (let n = 0; n < 9; n++) { const A = SF.slice(); for (let j = 1; j < sy - 1; j++) for (let k = 1, i = j * sx + 1; k < sx - 1; k++, i++) {
+            const d = A[i]; if (innen[i] || d < .012 || d >= NAH) continue; const g = d > .045 ? 1 : (d - .012) / .033;
+            SF[i] = d + g * .22 * (A[i - 1] + A[i + 1] + A[i - sx] + A[i + sx] - 4 * d);
+        } }
+        for (let j = 0, i = 0; j < sy; j++) for (let k = 0; k < sx; k++, i++) {
+            if (innen[i]) SF[i] = -SF[i];
+            let e = 0; const x = (k + .5) * sz, y = (j + .5) * sz;
+            if (SF[i] > 0 && SF[i] < NAH) e = .13 * rausch(x * 1.7 + 40, y * 1.7, 3) + .04 * rausch(x * 3.6, y * 3.6 + 9, 8);
+            b[i * 2] = f16(SF[i]); b[i * 2 + 1] = f16(e); if (SF[i] > 0) SF[i] += e * weich(0, .13, SF[i]);
+        }
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texS);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, sx, sy, 0, gl.RG, gl.HALF_FLOAT, b);
+        zahlen.length = 0; saat = 4711;
+    }
+    // rund um die Schrift liegt ruhigeres, etwas tieferes Land, aus dem die Hochflaechen steigen
+    function reihe(G, j, t) {
+        const y = ((j + .5) / ny - .5) * gh, qy = Math.max(0, Math.abs(y) - satz.h / 2 + .1);
+        for (let i = 0; i < nx; i++) {
+            const x = ((i + .5) / nx - .5) * gb, qx = Math.max(0, Math.abs(x) - satz.b / 2 + .1), w = 1 - weich(.05, .75, Math.hypot(qx, qy));
+            G[j * nx + i] = gelaende(x, y, t) * (1 - .42 * w) - 2.2 * w;
+        }
+    }
+
+    // ---------- Zahlen ----------
+    const zahlen = [], ZW = 5, ZH = 10; let zB = 40, zH = 17;        // Bogen: 5 x 10 Felder, 50 m Schritte
+    function zahlenBogen() {
+        zB = Math.round(27 * dpr); zH = Math.round(zB * .42);
+        const f = 2, c = document.createElement('canvas'); c.width = zB * f * ZW; c.height = zH * f * ZH;
+        const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#fff';
+        x.font = '600 ' + (9.6 * dpr * f) + "px 'Helvetica Neue', 'Segoe UI', Arial, sans-serif"; x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+        for (let i = 0; i < ZW * ZH; i++) x.fillText(String(i * 50), (i % ZW + .5) * zB * f, (Math.floor(i / ZW) + .5) * zH * f + 3.45 * dpr * f);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texL);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, c);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    }
+    // Hoehe wie im Shader, fuer die Zahlen und die Kote (Gitter bikubisch)
+    const kw = new Float32Array(8);
+    function hoehe(x, y, mitBuchst) {
+        const gx = (x / gb + .5) * nx - .5, gy = (y / gh + .5) * ny - .5, ix = Math.floor(gx), iy = Math.floor(gy);
+        const s = (o, f) => { const e = 1 - f; kw[o] = e * e * e / 6; kw[o + 1] = (4 - 6 * f * f + 3 * f * f * f) / 6; kw[o + 3] = f * f * f / 6; kw[o + 2] = 1 - kw[o] - kw[o + 1] - kw[o + 3]; };
+        s(0, gx - ix); s(4, gy - iy);
+        let t = 0, u = 0;
+        for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+            const o = klemme(iy + j - 1, 0, ny - 1) * nx + klemme(ix + i - 1, 0, nx - 1), w = kw[i] * kw[4 + j];
+            t += w * (G0[o] + (G1[o] - G0[o]) * uhr); u += w * U[o];
+        }
+        let r = 0;
+        if (mitBuchst) { const d = nah(x, y); r = Math.pow(1 - klemme((d - KANTE) / FUSS, 0, 1), ABLAUF) * auf; }
+        return MITTEL + t * (1 - EBEN * r) + u + HUB * r;
+    }
+    function nah(x, y) {
+        const i = Math.floor((x / sb + .5) * sx), j = Math.floor((y / sh + .5) * sy);
+        return i < 0 || j < 0 || i >= sx || j >= sy ? NAH : SF[j * sx + i];
+    }
+    const e0 = .006;
+    // Setzt einen Punkt auf die Linie der Hoehe k; liefert Steigung oder 0, wenn die Stelle keine Zahl traegt
+    function aufLinie(z) {
+        for (let i = 0; i < 3; i++) {
+            const h = hoehe(z.x, z.y), a = (hoehe(z.x + e0, z.y) - h) / e0, b = (hoehe(z.x, z.y + e0) - h) / e0, g2 = a * a + b * b;
+            if (g2 < 9) return 0;
+            const q = klemme((z.k - h) / g2, -.05 / Math.sqrt(g2), .05 / Math.sqrt(g2)); z.x += a * q; z.y += b * q; z.gx = a; z.gy = b;
+        }
+        const g = Math.hypot(z.gx, z.gy), px = em / g;                   // Pixel je Linie
+        if (px < 5.2 * dpr || Math.abs(hoehe(z.x, z.y) - z.k) > .06) return 0;
+        // gerade genug fuer eine Zahl?
+        const l = zB / em * .55, tx = -z.gy / g * l, ty = z.gx / g * l;
+        if (Math.abs(hoehe(z.x + tx, z.y + ty) - z.k) * px > 2.6 * dpr || Math.abs(hoehe(z.x - tx, z.y - ty) - z.k) * px > 2.6 * dpr) return 0;
+        return g;
+    }
+    function frei(z, selbst) {
+        const px = W / 2 + z.x * em, py = H / 2 + oy + z.y * em, m = zB * .8;
+        if (px < RA[0] + m || px > RA[2] - m || py < RA[1] + m || py > RA[3] - m) return false;
+        const l = zB / em * .5, g = Math.hypot(z.gx, z.gy) || 1;
+        for (const s of [-1, 0, 1]) if (nah(z.x - z.gy / g * l * s, z.y + z.gx / g * l * s) < FUSS + .05) return false;
+        const weit = Math.max(2.2 * zB / em, .36);
+        for (const q of zahlen) if (q !== selbst && q.a >= 0 && Math.hypot(q.x - z.x, q.y - z.y) < weit * (q.k === z.k ? 1.7 : 1)) return false;
+        return true;
+    }
+    function zahlenSchritt(dt, versuche) {
+        const soll = klemme(Math.round(cw * ch / 62000), 7, 24);
+        for (let i = zahlen.length - 1; i >= 0; i--) {
+            const z = zahlen[i], ax = z.x, ay = z.y, gut = !z.weg && aufLinie(z) > 0 && frei(z, z); if (!gut) { z.weg = true; z.x = ax; z.y = ay; }
+            z.a = klemme(z.a + (z.weg ? -dt * 3.2 : dt * 1.6), 0, 1);
+            // Leserichtung: aufrecht, Drehung ohne Sprung
+            if (gut) { let tx = -z.gy, ty = z.gx; const l = Math.hypot(tx, ty); tx /= l; ty /= l; if (tx * z.tx + ty * z.ty < 0) { tx = -tx; ty = -ty; } z.tx = tx; z.ty = ty; if (z.tx < -.25) z.weg = true; }
+            if (z.weg && z.a <= 0) zahlen.splice(i, 1);
+        }
+        for (let v = 0; v < versuche && zahlen.length < soll; v++) {
+            const z = { x: (zufall() - .5) * W / em, y: (zufall() - .5) * H / em, a: 0, tx: 1, ty: 0, gx: 0, gy: 0 };
+            z.k = 5 * Math.round(hoehe(z.x, z.y) / 5);
+            if (z.k < 5 || z.k > 245 || !aufLinie(z) || !aufLinie(z) || !frei(z)) continue;
+            const l = Math.hypot(z.gx, z.gy); z.tx = -z.gy / l; z.ty = z.gx / l; if (z.tx < 0) { z.tx = -z.tx; z.ty = -z.ty; }
+            if (z.tx < .12) continue;
+            zahlen.push(z);
+        }
+    }
+
+    // ---------- Erdkruste: traege, gedaempfte Hebung ----------
+    const finger = [], ringe = [];
+    let taste = { x: 0, y: 0, an: false }, zuletzt = 0, zeit = 0, unruhe = 0;
+    function kruste(dt) {
+        const zx = gb / nx, zy = gh / ny; Z.fill(0);
+        for (const f of finger) {
+            f.x += (f.zx - f.x) * (1 - Math.exp(-dt * 7)); f.y += (f.zy - f.y) * (1 - Math.exp(-dt * 7));
+            f.t += ((f.an ? f.zt : 0) - f.t) * (1 - Math.exp(-dt * (f.an ? 5 : 9)));
+            const R = f.r * 2.6, i0 = Math.max(0, Math.floor((f.x - R + gb / 2) / zx)), i1 = Math.min(nx - 1, Math.ceil((f.x + R + gb / 2) / zx));
+            const j0 = Math.max(0, Math.floor((f.y - R + gh / 2) / zy)), j1 = Math.min(ny - 1, Math.ceil((f.y + R + gh / 2) / zy));
+            for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+                const dx = (i + .5) * zx - gb / 2 - f.x, dy = (j + .5) * zy - gh / 2 - f.y, q = Math.exp(-(dx * dx + dy * dy) / (f.r * f.r)) * f.t, o = j * nx + i;
+                if (q > Z[o]) Z[o] = q;
+            }
+        }
+        for (let k = ringe.length - 1; k >= 0; k--) {
+            const g = ringe[k]; g.t += dt; const r = g.t * 1.25, a = g.a * Math.exp(-g.t * .42) * weich(0, .25, g.t); if (g.t > 5) { ringe.splice(k, 1); continue; }
+            for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+                const dx = (i + .5) * zx - gb / 2 - g.x, dy = (j + .5) * zy - gh / 2 - g.y, q = (Math.sqrt(dx * dx + dy * dy) - r) / .34; if (q > 3 || q < -3) continue;
+                Z[j * nx + i] += a * Math.exp(-q * q);
+            }
+        }
+        const n = Math.max(1, Math.ceil(dt / .02)), h = dt / n; let m = 0;
+        for (let s = 0; s < n; s++) for (let j = 1; j < ny - 1; j++) for (let i = 1, o = j * nx + 1; i < nx - 1; i++, o++) {
+            const z = Z[o], w = 1.25 + Math.min(1, z * .3) * 3.6;     // unter dem Finger straff, sonst traege
+            const lap = U[o - 1] + U[o + 1] + U[o - nx] + U[o + nx] - 4 * U[o];
+            V[o] += (w * w * (z - U[o]) - 1.62 * w * V[o] + lap * 5) * h;
+        }
+        for (let o = 0, e = nx * ny; o < e; o++) { U[o] += V[o] * dt; const q = V[o] < 0 ? -V[o] : V[o]; if (q > m) m = q; }
+        unruhe = m;
+    }
+
+    function hochladen() {
+        for (let o = 0, e = nx * ny, q = 0; o < e; o++, q += 4) {
+            const t = G0[o] + (G1[o] - G0[o]) * uhr, u = U[o], a = Math.round(t * 16) / 16, b = Math.round(u * 16) / 16;
+            feldBytes[q] = f16(a); feldBytes[q + 1] = f16(t - a); feldBytes[q + 2] = f16(b); feldBytes[q + 3] = f16(u - b);
+        }
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texG);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, nx, ny, 0, gl.RGBA, gl.HALF_FLOAT, feldBytes);
+    }
+    function male() {
+        hochladen();
+        const u = pr.u; gl.useProgram(pr.p); gl.disable(gl.BLEND);
+        gl.uniform1i(u.uG, 0); gl.uniform1i(u.uS, 1); gl.uniform1i(u.uL, 2);
+        gl.uniform2f(u.uGr, W, H); gl.uniform2f(u.uGm, gb, gh); gl.uniform2f(u.uSm, sb, sh); gl.uniform1f(u.uE, em); gl.uniform1f(u.uHub, HUB); gl.uniform1f(u.uFuss, FUSS); gl.uniform1f(u.uSt, Math.max(1, dpr)); gl.uniform1f(u.uAuf, auf);
+        gl.uniform2f(u.uO, 0, oy); gl.uniform4f(u.uRa, RA[0], RA[1], RA[2], RA[3]);
+        gl.uniform1f(u.uZahl, 0); gl.uniform1f(u.uAlpha, 1); gl.uniform4f(u.uZ, 0, 0, 0, 0); gl.uniform4f(u.uAt, 0, 0, 1, 1);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.uniform1f(u.uZahl, 1);
+        for (const z of zahlen) {
+            if (z.a <= .01) continue; const i = z.k / 5, sp = i % ZW, ze = Math.floor(i / ZW), b = zB * .5;
+            gl.uniform1f(u.uAlpha, z.a * z.a * (3 - 2 * z.a));
+            gl.uniform4f(u.uZ, W / 2 + z.x * em, H / 2 + oy + z.y * em, z.tx * b, z.ty * b);
+            gl.uniform4f(u.uAt, sp / ZW, 1 - (ze + 1) / ZH, 1 / ZW, 1 / ZH);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+    }
+    function koteZeigen() {
+        const f = finger.find(q => q.an); kote.classList.toggle('da', !!f && f.t > 1);
+        if (!f) return;
+        kote.style.transform = 'translate(' + (cw / 2 + f.x * em / dpr).toFixed(1) + 'px,' + (ch / 2 - (f.y * em + oy) / dpr).toFixed(1) + 'px)';
+        const t = Math.round(hoehe(f.x, f.y, true) * 10) + ''; if (koteText.textContent !== t) koteText.textContent = t;
+    }
+
+    // ---------- Ablauf ----------
+    let laeuft = 0, vorher = 0, mittel = 16, zaehler = 0, takt = 0;
+    function wecke() { if (!laeuft && !document.hidden && !STARR) { vorher = 0; laeuft = requestAnimationFrame(bildschritt); } }
+    function tektonik(dt) {
+        if (wenigBewegung.matches) return;
+        uhr += dt / 1.0; tau += dt * TEMPO;
+        const bis = Math.min(ny, Math.ceil(uhr * 1.15 * ny)); while (naechste < bis) reihe(Zn, naechste++, tauZ);
+        if (uhr >= 1) { while (naechste < ny) reihe(Zn, naechste++, tauZ); const a = G0; G0 = G1; G1 = Zn; Zn = a; uhr -= 1; naechste = 0; tauZ += TEMPO; }
+    }
+    let Zn, tauZ = 0;
+    function bildschritt(t) {
+        laeuft = 0; if (document.hidden || gl.isContextLost()) return;
+        const dt = vorher ? t - vorher : 16; vorher = t;
+        const aktiv = finger.length > 0 || ringe.length > 0 || unruhe > .12 || auf < 1;
+        if (dt < 200 && aktiv) { mittel += (dt - mittel) * .06; if (++zaehler > 60 && mittel > 23 && stufe < STUFEN.length - 1) { stufe++; zaehler = 0; mittel = 16; } }
+        takt = (takt + 1) % 3;
+        if (aktiv || takt === 0) {
+            const s = Math.min(aktiv ? dt : dt * 3, 60) / 1000; zeit += s;
+            groesse(); if (!Zn || Zn.length !== G0.length) { Zn = new Float32Array(G0.length); tauZ = tau + 2 * TEMPO; naechste = 0; }
+            if (auf < 1) { aufT += s; auf = weich(0, 1, aufT / 1.7); auf = auf * auf * (3 - 2 * auf) * .5 + auf * .5; if (aufT >= 1.7) auf = 1; }
+            tektonik(s); kruste(s); zahlenSchritt(s, 10); male(); koteZeigen();
+            for (let i = finger.length - 1; i >= 0; i--) if (!finger[i].an && finger[i].t < .05) finger.splice(i, 1);
+        }
+        if (wenigBewegung.matches && !aktiv && !zahlen.some(z => z.a < 1)) return;
+        laeuft = requestAnimationFrame(bildschritt);
+    }
+    let aufT = 0;
+
+    const welt = (x, y) => [(x - .5) * W / em, ((.5 - y) * H - oy) / em];
+    const ort = e => { const r = bild.getBoundingClientRect(); return welt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); };
+    function heben(id, x, y, tiefe) {
+        let f = finger.find(q => q.id === id && q.an);
+        if (!f) { if (finger.length > 7) finger.shift(); f = { id, x, y, zx: x, zy: y, t: 0, zt: tiefe, r: .3, an: true }; finger.push(f); }
+        f.zx = x; f.zy = y; f.zt = tiefe; zuletzt = zeit; wecke(); return f;
+    }
+    const staerke = s => wenigBewegung.matches ? s * .5 : s;
+    bild.addEventListener('pointerdown', e => { try { bild.setPointerCapture(e.pointerId); } catch (_) { } heben(e.pointerId, ...ort(e), staerke(13)).r = .36; taste.an = false; });
+    bild.addEventListener('pointermove', e => { const maus = e.pointerType === 'mouse' && !e.buttons; heben(e.pointerId, ...ort(e), staerke(maus ? 7.5 : 13)); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => bild.addEventListener(n, e => {
+        const f = finger.find(q => q.id === e.pointerId && q.an); if (!f) return;
+        if (n === 'pointerup' && e.pointerType === 'mouse') { f.zt = staerke(7.5); f.r = .3; } else f.an = false; wecke();
+    }));
+    setInterval(() => { finger.forEach(f => { if (f.an && zeit - zuletzt > 4 && f.zt < 9) f.an = false; }); }, 400);
+    function geste(x, y) { ringe.push({ x, y, t: 0, a: staerke(21) }); wecke(); }
+    bild.addEventListener('keydown', e => {
+        const s = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+        if (s) {
+            taste.an = true; const gx = W / em * .46, gy = H / em * .44;
+            taste.x = klemme(taste.x + s[0] * .16, -gx, gx); taste.y = klemme(taste.y + s[1] * .16, -gy, gy); heben('taste', taste.x, taste.y, staerke(9)); e.preventDefault();
+        } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); geste(taste.x, taste.y); }
+        else if (e.key === 'Escape') finger.forEach(f => f.an = false);
+    });
+    bild.addEventListener('blur', () => { finger.forEach(f => { if (f.id === 'taste') f.an = false; }); });
+    ['touchstart', 'touchmove', 'gesturestart'].forEach(n => bild.addEventListener(n, e => e.preventDefault(), { passive: false }));
+    document.addEventListener('visibilitychange', wecke);
+    addEventListener('resize', () => { if (STARR) { W = 0; aufbauKz = ''; standbild(); } else wecke(); });
+    bild.addEventListener('webglcontextlost', e => { e.preventDefault(); cancelAnimationFrame(laeuft); laeuft = 0; });
+    bild.addEventListener('webglcontextrestored', () => { glAufbau(); STARR ? standbild() : wecke(); });
+
+    function standbild() {
+        groesse(); finger.length = ringe.length = 0; auf = 1;
+        const lauf = (n, f) => { for (let i = 0; i < n; i++) { if (f) f(i / n); kruste(1 / 60); } };
+        const hoch = satz.h > 1.5, X = (x, y) => hoch ? [x * .55, y * 2.1] : [x, y];
+        if (MOMENT === 1) { heben(1, ...X(.62, -.46), 13).r = .38; lauf(70); }
+        if (MOMENT === 2) { heben(1, ...X(-1.9, .5), 12).r = .34; lauf(110, t => { const f = finger[0]; [f.zx, f.zy] = X(-1.9 + 2.9 * t, .55 * Math.cos(t * 5.2)); }); }
+        if (MOMENT === 3) { ringe.push({ x: 0, y: 0, t: 0, a: 21 }); lauf(78); }
+        if (MOMENT === 4) { heben(1, ...X(-1.2, .35), 13).r = .4; heben(2, ...X(1.25, -.4), 13).r = .4; lauf(80); }
+        for (let i = 0; i < 40; i++) zahlenSchritt(.05, 60);
+        male(); koteZeigen(); if (finger.length) kote.classList.add('da');
+    }
+
+    try {
+        glAufbau();
+        if (STARR) standbild();
+        else { if (!wenigBewegung.matches) { auf = 0; aufT = 0; } wecke(); }
+    } catch (f) { if (ARG.has('test')) document.querySelector('.fuss span').textContent = f.message; ersatzbild('#4b3527'); }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<!--
+    DKMN, Wärmebild
+    Idee: Der Deckel eines großen Prozessors im Wärmebild. Gerechnet wird nur dort, wo DKMN steht; der Zeiger ist
+    kühle Luft, gedrückt ein Kühlfinger, danach fließt die Wärme langsam zurück.
+    Technik: Zweidimensionale Wärmeleitungsgleichung  rho c d dT/dt = k d (Txx + Tyy) - h (T - Tk) + q  auf einem
+    Gitter von 0,2 mm, im Prozessor gelöst. Silizium 0,4 mm (k = 110 W/mK, rho c = 1,75 MJ/m3K), Flüssigkühlung mit
+    h = 40 kW/m2K, Verlustleistung um 280 W/cm2: Ausbreitung sqrt(kd/h) = 1,05 mm, Zeitkonstante 18 ms, also Zeitlupe
+    1 : 180. WebGL2 färbt nur ein (bikubisch, eigene Skala); alle Zahlen sind Werte der Rechnung.
+    Schalter: ?ruhe (eingeschwungen), ?moment=1 (Luftspur), 2 (Kältefront), 3 (Kühlfinger)
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#17122f">
+<title>DKMN</title>
+<style>
+    html, body { margin: 0; height: 100%; background: #17122f; overflow: hidden; overscroll-behavior: none; }
+    #bild { position: fixed; left: 0; top: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; cursor: none; -webkit-user-select: none; user-select: none; }
+    #bild:focus-visible { box-shadow: inset 0 0 0 2px #f6dfa0; }
+    h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+    body { font: 12px/1 Bahnschrift, 'DIN Alternate', 'Helvetica Neue', Arial, sans-serif; color: #cfc6d8; font-variant-numeric: tabular-nums; }
+    .kreuz { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; color: #fff; }
+    .kreuz::before, .kreuz::after { content: ''; position: absolute; background: linear-gradient(90deg, currentColor 7px, transparent 7px 12px, currentColor 12px); }
+    .kreuz::before { left: -9.500px; top: -.5px; width: 19px; height: 1px; }
+    .kreuz::after { left: -9.500px; top: -.5px; width: 19px; height: 1px; transform: rotate(90deg); }
+    .kreuz b { position: absolute; left: 14px; top: -6px; font-weight: 400; font-size: 13px; letter-spacing: .02em; white-space: nowrap; text-shadow: 0 0 5px rgba(20, 8, 30, .75), 0 0 1px rgba(20, 8, 30, .9); }
+    .kreuz.zeiger b { font-size: 17px; top: -8px; left: 18px; }
+    #skala { position: fixed; pointer-events: none; }
+    #skala i { position: absolute; white-space: nowrap; font-style: normal; font-size: 11px; }
+    #angabe, #fuss { position: fixed; margin: 0; pointer-events: none; font-size: 11px; line-height: 1.4; letter-spacing: .02em; color: #a79db6; }
+    #fuss { left: max(24px, env(safe-area-inset-left)); right: max(24px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); display: flex; justify-content: space-between; }
+    #fuss a { color: inherit; text-decoration: none; pointer-events: auto; }
+    #fuss a:hover, #fuss a:focus-visible { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+    #still { display: none; position: fixed; inset: 0; margin: auto; width: 74vw; height: auto; }
+    .ohne #still { display: block; } .ohne #bild, .ohne .kreuz, .ohne #skala, .ohne #angabe { display: none; }
+</style>
+</head>
+<body>
+<h1>DKMN</h1>
+<canvas id="bild" role="img" tabindex="0" aria-label="DKMN als Wärmebild eines Prozessors: die Buchstaben sind die heißen Stellen"></canvas>
+<svg id="still" viewBox="0 0 352 100" aria-hidden="true"><path fill="#f2c274" fill-rule="evenodd" d="M0 0H28C58 0 74 22 74 50S58 100 28 100H0ZM21 17V83H27C44 83 52 69 52 50S44 17 27 17ZM83 0H104V41L134 0H159L127.500 43 161 100H136L113.600 62 104 75.100V100H83ZM168 0H196.500L214 62 231.500 0H260V100H240.500V26L219.500 100H208.500L187.500 26V100H168ZM273 0H296L331.500 61.500V0H352V100H329L293.500 38.500V100H273Z"/></svg>
+<div id="skala" aria-hidden="true"></div>
+<p id="angabe">Silizium 0,4 mm · Zeitlupe 1 : 180</p>
+<p id="fuss"><span></span></p>
+<script>
+(() => {
+    'use strict';
+    /* Eigene Grotesk-Versalien D K M N als Pfade: w Breite, h Höhe, S Stamm, B Balken. Kein Font nötig. */
+    function glyphe(c, z, x, y, w, h, S, B) {
+        const poly = p => { p.forEach((q, i) => c[i ? 'lineTo' : 'moveTo'](x + q[0], y + q[1])); c.closePath(); };
+        if (z === 'D') {
+            const bogen = (l, o, r, u, rx, um) => {
+                const m = (o + u) / 2, k = 0.6, ry = m - o;
+                if (!um) {
+                    c.moveTo(x + l, y + o); c.lineTo(x + r - rx, y + o);
+                    c.bezierCurveTo(x + r - rx + rx * k, y + o, x + r, y + m - ry * k, x + r, y + m);
+                    c.bezierCurveTo(x + r, y + m + ry * k, x + r - rx + rx * k, y + u, x + r - rx, y + u);
+                    c.lineTo(x + l, y + u);
+                } else {
+                    c.moveTo(x + l, y + o); c.lineTo(x + l, y + u); c.lineTo(x + r - rx, y + u);
+                    c.bezierCurveTo(x + r - rx + rx * k, y + u, x + r, y + m + ry * k, x + r, y + m);
+                    c.bezierCurveTo(x + r, y + m - ry * k, x + r - rx + rx * k, y + o, x + r - rx, y + o);
+                }
+                c.closePath();
+            };
+            const rx = Math.min(w * 0.62, h * 0.62);
+            bogen(0, 0, w, h, rx, false);
+            bogen(S, B, w - S * 1.04, h - B, Math.min(rx - S * 0.72, w - S * 2.1), true);
+        } else if (z === 'K') {
+            const r = 0.972 * w, ya = 0.43 * h, yp = 0.425 * h; let ta = S * 1.2, m = 1;
+            for (let i = 0; i < 12; i++) { m = (r - ta - S) / ya; ta = 0.97 * S * Math.hypot(1, m); }
+            const px = r - m * yp, m2 = (w - px) / (h - yp), tl = 1.0 * S * Math.hypot(1, m2);
+            const yk = (r - w + tl + m2 * h) / (m + m2), xk = r - m * yk;
+            const p = [[0, 0], [S, 0], [S, ya], [r - ta, 0], [r, 0], [px, yp], [w, h], [w - tl, h]];
+            if (xk > S) p.push([xk, yk], [S, (r - S) / m]); else p.push([S, h - (w - tl - S) / m2]);
+            p.push([S, h], [0, h]); poly(p);
+        } else if (z === 'M') {
+            const s = 0.96 * S, f = 0.5 * S; let yi = 0.25 * h, m = 0.3, t = S;
+            for (let i = 0; i < 20; i++) { m = (w / 2 - f / 2 - s) / (h - yi); t = 0.84 * S * Math.hypot(1, m); yi = (t - 0.42 * S) / m; }
+            const a = s + t - m * yi, yv = yi + (w / 2 - s - t) / m;
+            poly([[0, h], [0, 0], [a, 0], [w / 2, yv], [w - a, 0], [w, 0], [w, h], [w - s, h], [w - s, yi], [w / 2 + f / 2, h], [w / 2 - f / 2, h], [s, yi], [s, h]]);
+        } else {
+            const s = 0.97 * S, a = 1.12 * S; let yi = 0.3 * h, m = 0.5, t = S;
+            for (let i = 0; i < 20; i++) { m = (w - a - s) / (h - yi); t = 0.98 * S * Math.hypot(1, m); yi = (s + t - a) / m; }
+            poly([[0, h], [0, 0], [a, 0], [w - s, h - yi], [w - s, 0], [w, 0], [w, h], [w - a, h], [s, yi], [s, h]]);
+        }
+    }
+    /* Setzt ein Wort optisch ausgeglichen auf genau Breite W und Höhe h. */
+    function wort(c, text, x, y, W, h, S, B, luft) {
+        const br = { D: 0.76, K: 0.785, M: 0.95, N: 0.795 }, ab = { DK: 0.86, KM: 0.72, MN: 1.12 };
+        let sb = 0, sa = 0;
+        for (let i = 0; i < text.length; i++) { sb += br[text[i]]; if (i) sa += ab[text[i - 1] + text[i]] * luft; }
+        const f = (W - sa) / sb;
+        c.beginPath();
+        for (let i = 0; i < text.length; i++) {
+            if (i) x += ab[text[i - 1] + text[i]] * luft;
+            glyphe(c, text[i], x, y, br[text[i]] * f, h, S, B); x += br[text[i]] * f;
+        }
+    }
+
+    const Q = new URLSearchParams(location.search), RUHE = Q.has('ruhe'), MOMENT = +Q.get('moment') || 0;
+    const WENIG = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const cv = document.getElementById('bild');
+    const gl = cv.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' });
+    if (!gl) { document.documentElement.classList.add('ohne'); return; }
+
+    let saat = 87;
+    const zufall = () => { saat = saat + 0x6D2B79F5 | 0; let t = Math.imul(saat ^ saat >>> 15, 1 | saat); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+    /* ---------- Die Rechnung ---------- */
+    const MM = 0.2, WEG = 1.05, TAU = 3.2, KALT = 22, UNTEN = 24, OBEN = 92;     /* Gitter mm, sqrt(kd/h) mm, Zeitkonstante s (gedehnt), Grad C */
+    const CX = 3.0, CY = 2.6;                                                /* ein Rechenkern in mm */
+    let deckel = { b: 78, h: 46 }, nx, ny, sx, T, Tn, q0, q, kuehl, kernAn, kerne, hochkant;
+
+    function anlegen() {
+        nx = Math.round(deckel.b / MM); ny = Math.round(deckel.h / MM); sx = nx + 2;
+        const n = sx * (ny + 2); T = new Float32Array(n); Tn = new Float32Array(n); q0 = new Float32Array(n); q = new Float32Array(n); kuehl = new Float32Array(n);
+        /* Lastkarte: Deckung der Buchstaben je Gitterzelle */
+        const f = 3, m = document.createElement('canvas'); m.width = nx * f; m.height = ny * f;
+        const c = m.getContext('2d', { willReadFrequently: true }); c.scale(f / MM, f / MM);
+        const { b, h } = deckel;
+        if (hochkant) {
+            const w = b * 0.84, z = Math.min(h * 0.40, w * 0.78), g = z * 0.13, s = w * 0.112, x = (b - w) / 2, y = (h - 2 * z - g) / 2;
+            wort(c, 'DK', x, y, w, z, s, s * 0.87, w * 0.055); c.fill(); wort(c, 'MN', x, y + z + g, w, z, s, s * 0.87, w * 0.055); c.fill();
+        } else { const w = b * 0.87, z = w / 2.75, s = w * 0.059; wort(c, 'DKMN', (b - w) / 2, (h - z) / 2, w, z, s, s * 0.87, w * 0.03); c.fill(); }
+        const p = c.getImageData(0, 0, m.width, m.height).data;
+        kerne = { x: Math.ceil(b / CX), y: Math.ceil(h / CY) }; kernAn = Array.from({ length: kerne.x * kerne.y }, () => ({ a: zufall() * 6.28, w: 0.10 + 0.22 * zufall(), g: 0.84 + 0.3 * zufall(), b: 0.7 + 0.6 * zufall() }));
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+            let a = 0; for (let v = 0; v < f; v++) for (let u = 0; u < f; u++) a += p[((j * f + v) * m.width + i * f + u) * 4 + 3];
+            a /= 255 * f * f;
+            /* Aufbau eines Kerns: Rechenwerk heiß, Zwischenspeicher kühler, dazwischen Stege */
+            const ki = Math.floor((i + 0.5) * MM / CX), kj = Math.floor((j + 0.5) * MM / CY), kern = kernAn[kj * kerne.x + ki];
+            let u = (i + 0.5) * MM / CX % 1, v = (j + 0.5) * MM / CY % 1; const steg = u < 0.06 || v < 0.07 ? 0.5 : 1;
+            if (ki & 1) u = 1 - u; if (kj & 1) v = 1 - v;                        /* Nachbarkerne sind gespiegelt */
+            const werk = Math.exp(-(((u - 0.24) / 0.2) ** 2 + ((v - 0.5) / 0.4) ** 2)) + 0.7 * Math.exp(-(((u - 0.68) / 0.16) ** 2 + ((v - 0.26) / 0.18) ** 2));
+            const rand = Math.min(i, nx - 1 - i, j, ny - 1 - j) * MM;
+            q0[(j + 1) * sx + i + 1] = a * (0.74 + 0.62 * werk) * steg * 69 + (1 - a) * (12 + 13 * werk * kern.b) * steg * Math.min(1, 0.4 + rand / 2.2);
+        }
+    }
+    /* Jeder Kern hat seine eigene, langsam schwankende Auslastung. */
+    function last(t) {
+        const s = new Float32Array(kernAn.length); kernAn.forEach((k, i) => { s[i] = k.g * (1 + 0.09 * Math.sin(k.a + t * k.w) + 0.05 * Math.sin(k.a * 3 + t * k.w * 2.3)); });
+        const xi = new Int16Array(nx); for (let i = 0; i < nx; i++) xi[i] = Math.floor((i + 0.5) * MM / CX);
+        for (let j = 0; j < ny; j++) { const r = Math.floor((j + 0.5) * MM / CY) * kerne.x; let o = (j + 1) * sx + 1; for (let i = 0; i < nx; i++, o++) q[o] = q0[o] * s[r + xi[i]]; }
+    }
+    function raender(F) {
+        for (let i = 1; i <= nx; i++) { F[i] = F[sx + i]; F[(ny + 1) * sx + i] = F[ny * sx + i]; }
+        for (let j = 0; j <= ny + 1; j++) { F[j * sx] = F[j * sx + 1]; F[j * sx + nx + 1] = F[j * sx + nx]; }
+    }
+    /* Explizit in der Leitung, implizit in der Kühlung; stabil bis dt < tau (MM / WEG)^2 / 4. */
+    function schritt(dt) {
+        const n = Math.ceil(dt / (TAU * (MM / WEG) ** 2 / 4.4)), e = dt / n / TAU, L = e * (WEG / MM) ** 2, ab = Math.exp(-dt / n / 0.38);
+        for (let k = 0; k < n; k++) {
+            raender(T);
+            for (let j = 1; j <= ny; j++) for (let o = j * sx + 1, z = o + nx; o < z; o++) {
+                const t = T[o], g = 1 + kuehl[o]; kuehl[o] *= ab;
+                Tn[o] = (t + L * (T[o - 1] + T[o + 1] + T[o - sx] + T[o + sx] - 4 * t) + e * (q[o] + g * KALT)) / (1 + e * g);
+            }
+            const x = T; T = Tn; Tn = x;
+        }
+    }
+    /* Stationärer Zustand durch Überrelaxation */
+    function einschwingen() {
+        const L = (WEG / MM) ** 2, w = 1.62; for (let o = 0; o < T.length; o++) T[o] = KALT + q[o] * 0.8;
+        for (let k = 0; k < 90; k++) { raender(T); for (let j = 1; j <= ny; j++) for (let o = j * sx + 1, z = o + nx; o < z; o++) T[o] += w * ((L * (T[o - 1] + T[o + 1] + T[o - sx] + T[o + sx]) + q[o] + KALT) / (4 * L + 1) - T[o]); }
+        raender(T);
+    }
+    /* Zusätzliche Kühlung um (x, y) in mm: Luft weich und breit, Finger eng und fest */
+    function kuehlen(x, y, r, stark, eng) {
+        const i0 = Math.max(1, Math.floor((x - 2.6 * r) / MM)), i1 = Math.min(nx, Math.ceil((x + 2.6 * r) / MM)), j0 = Math.max(1, Math.floor((y - 2.6 * r) / MM)), j1 = Math.min(ny, Math.ceil((y + 2.6 * r) / MM));
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+            const d = Math.hypot((i - 0.5) * MM - x, (j - 0.5) * MM - y) / r, g = stark * (eng ? 1 / (1 + Math.exp((d - 1) * 14)) : Math.exp(-d * d)), o = j * sx + i;
+            if (g > kuehl[o]) kuehl[o] = g;
+        }
+    }
+    const grad = (x, y) => { const i = Math.min(nx, Math.max(1, Math.round(x / MM + 0.5))), j = Math.min(ny, Math.max(1, Math.round(y / MM + 0.5))); return T[j * sx + i]; };
+
+    /* ---------- Skala: tiefes Blauviolett, Ziegel, Blassgelb; in OKLab gemischt, Helligkeit steigt gleichmäßig ---------- */
+    const FARBEN = [[0, '#100d26'], [0.14, '#231a48'], [0.32, '#4d2560'], [0.50, '#8d3150'], [0.66, '#c3533a'], [0.82, '#e89a4e'], [0.93, '#f8d583'], [1, '#fffbe0']];
+    const lin = x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4, nl = x => x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055;
+    const lab = f => { const [r, g, b] = [1, 3, 5].map(i => lin(parseInt(f.slice(i, i + 2), 16) / 255)); const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b); return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s]; };
+    const rgb = ([L, a, b]) => { const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3; return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s].map(x => nl(Math.min(1, Math.max(0, x)))); };
+    const stuetzen = FARBEN.map(([t, f]) => [t, lab(f)]);
+    function farbe(t) {
+        let i = 0; while (i < stuetzen.length - 2 && t > stuetzen[i + 1][0]) i++;
+        const [a, A] = stuetzen[i], [b, B] = stuetzen[i + 1], p = stuetzen[Math.max(0, i - 1)][1], n = stuetzen[Math.min(stuetzen.length - 1, i + 2)][1], u = Math.min(1, Math.max(0, (t - a) / (b - a)));
+        return rgb(A.map((x, k) => { const m0 = (B[k] - p[k]) / 2 * 0.8, m1 = (n[k] - x) / 2 * 0.8; return x + u * (m0 + u * (3 * (B[k] - x) - 2 * m0 - m1 + u * (2 * (x - B[k]) + m0 + m1))); }));
+    }
+
+    /* ---------- Bild ---------- */
+    const VS = `#version 300 es
+        void main() { gl_Position = vec4(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1., 0., 1.); }`;
+    const FS = `#version 300 es
+        precision highp float;
+        uniform sampler2D uT, uUmfeld, uSkala; uniform vec4 uDeckel; uniform vec2 uGitter, uGross; uniform float uMm, uZeit;
+        out vec4 aus;
+        float weich(vec2 p) {                                             /* kubische B-Splines aus vier linearen Abfragen */
+            p -= .5; vec2 i = floor(p), f = p - i, g = 1. - f;
+            vec2 w0 = g * g * g / 6., w1 = (4. - 3. * f * f * (2. - f)) / 6., w2 = (4. - 3. * g * g * (2. - g)) / 6., w3 = f * f * f / 6.;
+            vec2 a = w0 + w1, b = w2 + w3, x = (i - .5 + w1 / a) / uGitter, y = (i + 1.5 + w3 / b) / uGitter;
+            return mix(mix(texture(uT, y).r, texture(uT, vec2(x.x, y.y)).r, a.x), mix(texture(uT, vec2(y.x, x.y)).r, texture(uT, x).r, a.x), a.y);
+        }
+        float rauschen(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715)))); }
+        float korn(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        void main() {
+            vec2 p = vec2(gl_FragCoord.x, uGross.y - gl_FragCoord.y);
+            vec2 m = (p - uDeckel.xy) / uMm, g = uDeckel.zw / uMm, h = g * .5, d = abs(m - h) - h + 1.6;
+            float s = length(max(d, 0.)) + min(max(d.x, d.y), 0.) - 1.6, px = 1. / uMm;    /* Abstand zum Deckelrand in mm */
+            float aussen = texture(uUmfeld, p / uGross).r;
+            /* der Deckel strahlt in sein nahes Umfeld */
+            float t = aussen + .20 * exp(-max(s, 0.) / 1.6) * texture(uT, clamp(m / g, .004, .996)).r;
+            float innen = smoothstep(px, -px, s);
+            if (innen > 0.) {
+                float w = weich(m / g * uGitter);
+                w -= .030 * smoothstep(-.75, -.1, s) + .012 * smoothstep(.12, .0, abs(s + .8));  /* Fase: schräge Fläche strahlt schwächer */
+                t = mix(t, w, innen);
+            }
+            t += (korn(p + uZeit) - .5) * .0035 + (rauschen(p) - .5) * .003;                   /* Rauschen des Messgeräts */
+            vec3 f = texture(uSkala, vec2(clamp(t, 0., 1.) * (1023. / 1024.) + .5 / 1024., .5)).rgb;
+            aus = vec4(f + (rauschen(p + 7.) - .5) / 255., 1.);
+        }`;
+    let U, W = 0, H = 0, dpr = 1, mm = 10, lage = [0, 0];
+    function einrichten() {
+        const s = (a, b) => { const x = gl.createShader(a); gl.shaderSource(x, b); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(x)); return x; };
+        const p = gl.createProgram(); gl.attachShader(p, s(gl.VERTEX_SHADER, VS)); gl.attachShader(p, s(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(p); gl.useProgram(p);
+        U = {}; for (const k of ['uT', 'uUmfeld', 'uSkala', 'uDeckel', 'uGitter', 'uGross', 'uMm', 'uZeit']) U[k] = gl.getUniformLocation(p, k);
+        gl.bindVertexArray(gl.createVertexArray()); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        for (const e of [0, 1, 2]) { gl.activeTexture(gl.TEXTURE0 + e); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); for (const a of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, a, gl.LINEAR); for (const a of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, a, gl.CLAMP_TO_EDGE); }
+        gl.uniform1i(U.uT, 0); gl.uniform1i(U.uUmfeld, 1); gl.uniform1i(U.uSkala, 2);
+        const l = new Uint8Array(1024 * 4); for (let i = 0; i < 1024; i++) { const f = farbe(i / 1023); for (let k = 0; k < 3; k++) l[4 * i + k] = Math.round(255 * f[k]); l[4 * i + 3] = 255; }
+        gl.activeTexture(gl.TEXTURE2); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1024, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, l);
+    }
+    /* Das Umfeld im Wärmebild: Trägerplatte, Kondensatoren, Spulen, Schrauben; Grauwert = scheinbare Temperatur */
+    function umfeld() {
+        saat = 870;
+        const c0 = document.createElement('canvas'); c0.width = W; c0.height = H; const c = c0.getContext('2d', { willReadFrequently: true });
+        const w = g => { const v = Math.round(255 * Math.max(0, (g - UNTEN) / (OBEN - UNTEN))); return 'rgb(' + v + ',' + v + ',' + v + ')'; };
+        c.fillStyle = w(28.5); c.fillRect(0, 0, W, H);
+        c.translate(lage[0], lage[1]); c.scale(mm, mm);
+        const { b, h } = deckel, viel = 90;
+        /* Leiterzüge auf der Hauptplatine */
+        c.lineWidth = 0.16; c.strokeStyle = w(30.2);
+        for (let k = 0; k < 46; k++) { const l = k % 2 ? -1 : 1, y = h * (k + 0.5) / 46, x = l > 0 ? b + 5.6 : -5.6, o = (y - h / 2) * 0.9; c.beginPath(); c.moveTo(x, y); c.lineTo(x + l * (3 + (k % 7) * 0.4), y); c.lineTo(x + l * (3 + (k % 7) * 0.4 + Math.abs(o)), y + o); c.lineTo(x + l * viel, y + o); c.stroke(); }
+        const kiste = (x, y, bb, hh, g, r) => { c.fillStyle = w(g); c.beginPath(); if (c.roundRect) c.roundRect(x, y, bb, hh, r || 0.15); else c.rect(x, y, bb, hh); c.fill(); };
+        /* Trägerplatte */
+        kiste(-5.6, -5.6, b + 11.2, h + 11.2, 25.2, 1.2); kiste(-5.3, -5.3, b + 10.6, h + 10.6, 33.5, 1);
+        /* Kondensatoren: Körper warm, blanke Kappen scheinen kalt */
+        const kond = (x, y, quer, t) => { const l = 1.5, s = 0.8; if (quer) { kiste(x - l / 2, y - s / 2, l, s, 25.5); kiste(x - l / 2 + 0.32, y - s / 2, l - 0.64, s, t); } else { kiste(x - s / 2, y - l / 2, s, l, 25.5); kiste(x - s / 2, y - l / 2 + 0.32, s, l - 0.64, t); } };
+        for (const y of [-3.9, h + 3.9]) for (let x = 5; x < b - 4; x += 2.05) if (Math.floor(x / 9.6) % 4 !== 2) kond(x, y + (Math.floor(x / 9.6) % 2 ? 0.5 : -0.2), false, 38 + 6 * zufall());
+        for (const x of [-3.9, b + 3.9]) for (let y = 6; y < h - 5; y += 2.05) if (Math.floor(y / 7) % 3 !== 1) kond(x, y, true, 37 + 6 * zufall());
+        /* Spulen und Leistungsstufen am Rand */
+        for (const s of hochkant ? [-1] : [-1, 1]) for (let k = 0; k < 7; k++) {
+            const x = b * (k + 0.5) / 7, y = s < 0 ? -15.5 : h + 9.7, t = 41 + 7 * zufall();
+            kiste(x - 3.1, y, 6.2, 5.8, t - 5, 0.5); kiste(x - 2.7, y + 0.4, 5.4, 5, t, 0.9); kiste(x - 1.6, s < 0 ? y - 4.4 : y + 7, 3.2, 3, t + 5, 0.2);
+        }
+        for (const [x, y] of [[-12, -11], [b + 12, -11], [-12, h + 11], [b + 12, h + 11]]) { for (const [r, t] of [[3.1, 26], [2.7, 30], [1.7, 25]]) { c.fillStyle = w(t); c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); } }
+        const p = c.getImageData(0, 0, W, H).data, e = new Uint8Array(W * H); for (let i = 0; i < e.length; i++) e[i] = p[4 * i];
+        gl.activeTexture(gl.TEXTURE1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, W, H, 0, gl.RED, gl.UNSIGNED_BYTE, e);
+    }
+
+    /* ---------- Messkreuze und Skala ---------- */
+    const zahl = t => t.toFixed(1).replace('.', ',');
+    const kreuze = [];
+    function kreuz(klasse) { const e = document.createElement('div'); e.className = 'kreuz ' + klasse; e.setAttribute('aria-hidden', 'true'); e.innerHTML = '<b></b>'; document.body.append(e); return { e, b: e.firstChild, x: 0, y: 0 }; }
+    const K = [kreuz('fest'), kreuz('fest'), kreuz('fest'), kreuz('zeiger')], zk = K[3];
+    function setze(k, x, y, einheit) { k.x = x; k.y = y; k.einheit = einheit; k.e.style.transform = 'translate(' + (lage[0] + x * mm).toFixed(1) + 'px,' + (lage[1] + y * mm).toFixed(1) + 'px)'; }
+    function ablesen() { for (const k of K) if (k.e.style.display !== 'none') { const g = grad(k.x, k.y), s = zahl(g) + (k === zk ? ' °C' : ''); if (k.b.textContent !== s) k.b.textContent = s; k.e.style.color = '#fff'; } }
+    function skala() {
+        const s = document.getElementById('skala'), quer = hochkant, l = quer ? Math.min(W * 0.6, 420) : Math.min(deckel.h * mm * 0.62, 460), d = 7;
+        const an = document.getElementById('angabe');
+        s.innerHTML = ''; s.style.width = (quer ? l : d) + 'px'; s.style.height = (quer ? d : l) + 'px';
+        const f = Array.from({ length: 33 }, (_, i) => { const r = farbe(i / 32).map(x => Math.round(255 * x)); return 'rgb(' + r + ')'; });
+        s.style.background = 'linear-gradient(' + (quer ? 90 : 0) + 'deg,' + f + ')';
+        for (let g = 30; g <= 90; g += 10) { const i = document.createElement('i'), t = (g - UNTEN) / (OBEN - UNTEN); i.textContent = g + (g === 90 ? ' °C' : ''); if (quer) { i.style.left = t * l - 6 + 'px'; i.style.top = '13px'; } else { i.style.bottom = t * l - 5 + 'px'; i.style.left = '14px'; } s.append(i); }
+        const x1 = lage[0] + deckel.b * mm, y1 = lage[1] + deckel.h * mm;
+        if (quer) { s.style.left = lage[0] + 'px'; s.style.top = Math.min(y1 + 7.6 * mm, H - 100) + 'px'; an.style.left = lage[0] + 'px'; an.style.right = 'auto'; an.style.top = Math.min(y1 + 7.6 * mm, H - 100) + 34 + 'px'; }
+        else { const f = Math.min(W - 58, Math.max(x1 + 7.6 * mm, x1 + (W - x1) * 0.55)); s.style.left = f + 'px'; s.style.top = lage[1] + deckel.h * mm / 2 - l / 2 + 'px'; an.style.left = '50%'; an.style.transform = 'translateX(-50%)'; an.style.top = 'auto'; an.style.bottom = 'max(18px, env(safe-area-inset-bottom))'; }
+    }
+
+    function einteilen() {
+        const w = innerWidth, h = innerHeight, d = Math.min(2, devicePixelRatio || 1);
+        if (w === W && h === H && d === dpr) return false;
+        W = w; H = h; dpr = d; cv.width = Math.round(w * d); cv.height = Math.round(h * d);
+        const hk = w < h * 0.92, neu = hk !== hochkant || !T; hochkant = hk;
+        deckel = hk ? { b: 48, h: 74 } : { b: 78, h: 44 };
+        mm = hk ? Math.min(w * 0.82 / deckel.b, h * 0.70 / deckel.h) : Math.min(w * 0.79 / deckel.b, h * 0.75 / deckel.h);
+        lage = [(w - deckel.b * mm) / 2, (h - deckel.h * mm) * (hk ? 0.40 : 0.48)];
+        if (neu) { saat = 87; anlegen(); last(0); einschwingen(); }
+        gl.viewport(0, 0, cv.width, cv.height);
+        gl.uniform4f(U.uDeckel, lage[0] * d, lage[1] * d, deckel.b * mm * d, deckel.h * mm * d); gl.uniform2f(U.uGitter, nx, ny); gl.uniform2f(U.uGross, cv.width, cv.height); gl.uniform1f(U.uMm, mm * d);
+        umfeld();
+        gl.activeTexture(gl.TEXTURE0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, nx, ny, 0, gl.RED, gl.FLOAT, null);
+        const o = hk ? [[0.135, 0.22], [0.5, 0.945], [0.875, 0.66]] : [[0.094, 0.62], [0.265, 0.885], [0.915, 0.36]];
+        o.forEach(([x, y], i) => setze(K[i], x * deckel.b, y * deckel.h)); if (!zk.da) zk.e.style.display = 'none';
+        skala(); return true;
+    }
+    let puffer = null, bildNr = 0;
+    function zeichnen() {
+        if (!puffer || puffer.length !== nx * ny) puffer = new Float32Array(nx * ny);
+        const f = 1 / (OBEN - UNTEN); for (let j = 0, k = 0; j < ny; j++) { let o = (j + 1) * sx + 1; for (let i = 0; i < nx; i++) puffer[k++] = (T[o++] - UNTEN) * f; }
+        gl.activeTexture(gl.TEXTURE0); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RED, gl.FLOAT, puffer);
+        gl.uniform1f(U.uZeit, bildNr++ % 61 * 1.7); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    /* ---------- Zeiger ---------- */
+    const finger = new Map(); let front = -1, uhr = 0, zuletzt = -9, hauch = { x: 0, y: 0 };
+    const ort = e => ({ x: (e.clientX - lage[0]) / mm, y: (e.clientY - lage[1]) / mm });
+    function zeigen(p) { zk.da = true; const drin = p.x >= 0 && p.y >= 0 && p.x <= deckel.b && p.y <= deckel.h; zk.e.style.display = drin ? '' : 'none'; cv.style.cursor = drin ? 'none' : 'default'; if (drin) setze(zk, p.x, p.y); }
+    function luft(f, dt) {
+        /* Strahl aus einer Düse: je schneller bewegt, desto länger und schwächer die Spur */
+        const l = Math.hypot(f.x - f.ax, f.y - f.ay), n = Math.max(1, Math.ceil(l / 1.4)), r = f.fest ? 4.3 : 4.4;
+        for (let i = 1; i <= n; i++) kuehlen(f.ax + (f.x - f.ax) * i / n, f.ay + (f.y - f.ay) * i / n, r, f.fest ? 42 : 7, f.fest);
+        f.ax = f.x; f.ay = f.y;
+    }
+    function rechnen(dt) {
+        uhr += dt;
+        for (const f of finger.values()) if (uhr - f.zeit < (f.fest ? 60 : 1.6)) luft(f, dt);
+        if (front >= 0) {                                               /* Enter: eine Kältefront läuft durch den Deckel */
+            const v = front; front += dt / 1.9; const x = (v * 1.25 - 0.1) * deckel.b;
+            for (let j = 0; j <= 16; j++) { const y = j / 16; kuehlen(x + 4 * Math.sin(y * 5.1 + v * 3) - 6 * (y - 0.5) ** 2, y * deckel.h, 3.6, 11, false); }
+            if (front >= 1) front = -1;
+        }
+        if (!WENIG && uhr - zuletzt > 3) {                              /* Leerlauf: ein schwacher Luftzug irrt umher */
+            const t = uhr * 0.17; hauch.x = deckel.b * (0.5 + 0.46 * Math.sin(t * 1.3 + 0.8) * Math.cos(t * 0.31)); hauch.y = deckel.h * (0.5 + 0.42 * Math.sin(t * 1.9 + 2));
+            kuehlen(hauch.x, hauch.y, 6.5, 0.26, false);
+        }
+        if (Math.floor(uhr * 4) !== Math.floor((uhr - dt) * 4)) last(uhr);
+        schritt(dt);
+    }
+    cv.addEventListener('pointermove', e => {
+        const p = ort(e), f = finger.get(e.pointerId) || { ax: p.x, ay: p.y, fest: false }; Object.assign(f, p, { zeit: uhr });
+        const alle = e.getCoalescedEvents ? e.getCoalescedEvents() : []; for (const c of alle) { const o = ort(c); f.x = o.x; f.y = o.y; luft(f, 0); } Object.assign(f, p);
+        finger.set(e.pointerId, f); zuletzt = uhr; zeigen(p); wach();
+    });
+    cv.addEventListener('pointerdown', e => { const p = ort(e); finger.set(e.pointerId, { ...p, ax: p.x, ay: p.y, fest: true, zeit: uhr }); zuletzt = uhr; zeigen(p); wach(); });
+    for (const k of ['pointerup', 'pointercancel', 'pointerleave']) cv.addEventListener(k, e => { const f = finger.get(e.pointerId); if (f && k === 'pointerup' && e.pointerType === 'mouse') { f.fest = false; f.zeit = uhr; } else { finger.delete(e.pointerId); if (e.pointerType === 'mouse') zk.e.style.display = 'none'; } });
+    for (const k of ['touchstart', 'touchmove', 'gesturestart']) cv.addEventListener(k, e => e.preventDefault(), { passive: false });
+    cv.addEventListener('keydown', e => {
+        const s = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (s) { const f = finger.get('taste') || { x: deckel.b / 2, y: deckel.h / 2, ax: deckel.b / 2, ay: deckel.h / 2, fest: false }; f.x = Math.min(deckel.b, Math.max(0, f.x + s[0] * 1.6)); f.y = Math.min(deckel.h, Math.max(0, f.y + s[1] * 1.6)); f.zeit = uhr; finger.set('taste', f); zeigen(f); zuletzt = uhr; wach(); }
+        else if (e.key === 'Enter' || e.key === ' ') { front = 0; zuletzt = uhr; wach(); }
+        else return;
+        e.preventDefault();
+    });
+
+    /* ---------- Takt: 60 Bilder je Sekunde bei Berührung, sonst 20 ---------- */
+    let anfrage = 0, weck = 0, vorher = 0, ablese = 0;
+    function takt(jetzt) {
+        anfrage = 0; const dt = Math.min(0.1, vorher ? (jetzt - vorher) / 1000 : 0.016); vorher = jetzt;
+        rechnen(dt); zeichnen(); if (jetzt - ablese > 110) { ablese = jetzt; ablesen(); }
+        if (WENIG && uhr - zuletzt > 14) { vorher = 0; return; }
+        if (uhr - zuletzt < 6 || front >= 0) wach(); else weck = setTimeout(wach, 34);
+    }
+    function wach() { clearTimeout(weck); if (RUHE || MOMENT) return; if (!anfrage && !document.hidden) anfrage = requestAnimationFrame(takt); }
+    function augenblick() {
+        if (MOMENT) {
+            const st = 1 / 60, { b, h } = deckel; zuletzt = 1e9; uhr = 0;
+            if (MOMENT === 1) { const f = { ax: b * 0.2, ay: h * 0.2, fest: false }; for (let i = 0; i < 130; i++) { const u = i / 129; f.x = b * (0.2 + 0.56 * u); f.y = h * (0.52 - 0.34 * Math.cos(u * 7.2)); if (!i) { f.ax = f.x; f.ay = f.y; } luft(f, st); schritt(st); } zeigen(f); }
+            if (MOMENT === 2) { front = 0; for (let i = 0; i < 62; i++) rechnen(st); front = -1; }
+            if (MOMENT === 3) { const f = { x: b * (hochkant ? 0.62 : 0.60), y: h * (hochkant ? 0.36 : 0.5), fest: true }; f.ax = f.x; f.ay = f.y; for (let i = 0; i < 130; i++) { luft(f, st); schritt(st); } zeigen(f); }
+        }
+        zeichnen(); ablesen();
+    }
+    document.addEventListener('visibilitychange', () => { vorher = 0; wach(); });
+    addEventListener('resize', () => { if (einteilen()) { augenblick(); wach(); } });
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); cancelAnimationFrame(anfrage); clearTimeout(weck); anfrage = -1; });
+    cv.addEventListener('webglcontextrestored', () => { anfrage = 0; W = 0; einrichten(); einteilen(); wach(); });
+    einrichten(); einteilen(); augenblick(); wach();
+    if (RUHE || MOMENT) requestAnimationFrame(() => zeichnen());
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#dfe7cf">
+<title>DKMN</title>
+<style>
+    /* 32 Absicht - Idee: fast leere Seite, zwei Saetze; wer 20 Sekunden bleibt, sieht aus dem Punkt hinter "nichts" langsam
+       etwas wachsen, bei jedem laengeren Besuch ein Blattpaar mehr, ab dem achten Mal blueht es.
+       Schrift: Constantia (Windows, Office), sonst Charter / Georgia. */
+    :root { --tinte: #20301c; --g: clamp(2.45rem, 1.1rem + 5.2vw, 6.1rem); }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #dfe7cf; color: var(--tinte); }
+    body { min-height: 100vh; min-height: 100dvh; display: grid; padding: clamp(1.5rem, 4vw, 3.6rem);
+        grid-template: 1fr auto auto minmax(auto, .72fr) / minmax(6rem, 25.5vw) 1fr;
+        font: 400 1.125rem/1.5 Constantia, Charter, 'Bitstream Charter', Georgia, serif; font-kerning: normal; -webkit-text-size-adjust: 100%; }
+    h1 { grid-area: 2 / 1; align-self: last baseline; margin: 0; font: inherit; letter-spacing: .045em; line-height: 1; }
+    .satz { grid-area: 2 / 2; align-self: baseline; margin: 0 0 0 -.055em; font-size: var(--g); line-height: 1.12; letter-spacing: -.022em; text-wrap: nowrap; }
+    .satz.zwei { grid-area: 3 / 2; }
+    h1, .satz.eins { align-self: baseline; }
+    .post { grid-area: 4 / 2; margin: clamp(1.4rem, 3.4vw, 2.8rem) 0 0; }
+    .post a { color: inherit; display: inline-flex; align-items: center; min-height: 44px; text-decoration-thickness: 1px; text-underline-offset: .24em; }
+    .post a:hover { text-decoration-thickness: 2px; }
+    :focus-visible { outline: 2px solid var(--tinte); outline-offset: 5px; }
+    .entwurf { grid-area: 4 / 1; align-self: end; margin: 0; font-size: .95rem; }
+    .fuss { display: inline-block; width: 0; height: 0; position: relative; }
+    .fuss svg { position: absolute; left: -.125em; bottom: .07em; width: 3em; height: 4em; margin-left: -1.5em; overflow: visible; pointer-events: none; }
+    .stiel { fill: none; stroke: #48702f; stroke-linecap: round; }
+    .blatt { fill: #5c8a3d; } .blatt.hell { fill: #6f9c4a; } .rippe { fill: none; stroke: #dfe7cf; stroke-opacity: .55; stroke-width: .7; }
+    .bluete { fill: #fbfdf4; } .mitte { fill: #d9a92c; }
+    @keyframes wachsen { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+    @keyframes oeffnen { from { transform: scale(0); } to { transform: scale(1); } }
+    .waechst .stiel { stroke-dasharray: 1; animation: wachsen var(--d) cubic-bezier(.3, .1, .4, 1) both; }
+    .waechst .auf { animation: oeffnen 3.2s cubic-bezier(.2, .6, .3, 1) var(--ab) both; }
+    @media (prefers-reduced-motion: reduce) { .waechst .stiel, .waechst .auf { animation: none; } }
+    @media (max-width: 640px) {
+        :root { --g: min(13vw, 5rem); }
+        body { grid-template: 1fr auto auto auto minmax(auto, .8fr) / 1fr auto; }
+        h1 { grid-area: 5 / 1; align-self: end; line-height: 1.5; }
+        .satz { grid-area: 2 / 1 / 3 / 3; } .satz.zwei { grid-area: 3 / 1 / 4 / 3; } .post { grid-area: 4 / 1 / 5 / 3; }
+        .entwurf { grid-area: 5 / 2; }
+    }
+</style>
+</head>
+<body>
+<h1 translate="no">DKMN</h1>
+<p class="satz eins">Hier ist nichts.<span class="fuss" id="fuss" aria-hidden="true"></span></p>
+<p class="satz zwei">Das ist Absicht.</p>
+<p class="post"></p>
+<p class="entwurf"></p>
+<script>
+(function () {
+    'use strict';
+    var NACH = 20, MAX = 8, fuss = document.getElementById('fuss'), da = false;
+    var fest = (location.search.match(/[?&]zustand=(\d)/) || [])[1], nach = (location.search.match(/[?&]nach=(\d+)/) || [])[1];
+    if (nach) { NACH = +nach; }
+
+    function teil(art, werte, eltern) { var e = document.createElementNS('http://www.w3.org/2000/svg', art); for (var k in werte) { e.setAttribute(k, werte[k]); } eltern.appendChild(e); return e; }
+
+    // Pflanze der Stufe n in einem Feld 300 x 400 (100 = ein Geviert), Fuss bei 150/400
+    function pflanze(n, waechst) {
+        var hoehe = 44 + n * 17, dauer = 5 + n * .8, svg = teil('svg', { viewBox: '0 0 300 400' }, fuss);
+        function punkt(s) { return [150 + Math.sin(s * 2.7 + .1) * (5 + n * 1.5) - Math.sin(.1) * (5 + n * 1.5) + s * (9 + n), 400 - s * hoehe]; }
+        function winkel(s) { var a = punkt(Math.max(0, s - .02)), b = punkt(Math.min(1, s + .02)); return Math.atan2(b[0] - a[0], a[1] - b[1]) * 180 / Math.PI; }
+        var d = 'M150 400', i; for (i = 1; i <= 24; i++) { d += 'L' + punkt(i / 24).map(function (z) { return z.toFixed(2); }).join(' '); }
+        if (waechst) { svg.setAttribute('class', 'waechst'); svg.style.setProperty('--d', dauer + 's'); }
+        teil('path', { d: d, 'class': 'stiel', pathLength: 1, 'stroke-width': 3 + n * .16 }, svg);
+        function auf(s, dreh) { var p = punkt(s), a = teil('g', { transform: 'translate(' + p[0].toFixed(2) + ' ' + p[1].toFixed(2) + ') rotate(' + (winkel(s) + dreh).toFixed(1) + ')' }, svg), g = teil('g', { 'class': 'auf' }, a); g.style.setProperty('--ab', (dauer * (.12 + s * .72)).toFixed(2) + 's'); return g; }
+        function blatt(s, dreh, l, hell) {
+            var g = auf(s, dreh), b = l * .27;
+            teil('path', { 'class': 'blatt' + (hell ? ' hell' : ''), d: 'M0 0C' + [-b * .9, -l * .22, -b * 1.15, -l * .62, 0, -l].join(' ') + 'C' + [b * 1.15, -l * .62, b * .9, -l * .22, 0, 0].join(' ') + 'Z' }, g);
+            teil('path', { 'class': 'rippe', d: 'M0 ' + -l * .1 + 'L0 ' + -l * .8 }, g);
+        }
+        // Blattpaare: unten die aeltesten und groessten (links erst ueber dem s, damit die Schrift frei bleibt), oben zwei junge Blaetter, die noch steil stehen
+        for (i = 1; i < n; i++) { var s = i / (n + (n >= MAX ? 1.5 : .35)), l = 33 - i * 1.7; if (s * hoehe > 56) { blatt(s, -64 + i * 2, l, false); } blatt(s + .035, 60 - i * 2, l * .94, true); }
+        if (n >= MAX) { var g = auf(1, 0); for (i = 0; i < 8; i++) { teil('ellipse', { 'class': 'bluete', cx: 0, cy: -10.5, rx: 4.3, ry: 8.4, transform: 'rotate(' + i * 45 + ')' }, g); } teil('circle', { 'class': 'mitte', r: 4.6 }, g); }
+        else { blatt(1, -38, n === 1 ? 27 : 21, false); blatt(1, 34, n === 1 ? 25 : 20, true); }
+    }
+
+    function los() {
+        if (da) { return; } da = true;
+        var n = 1;
+        try { n = Math.min(MAX, (parseInt(localStorage.getItem('dkmn-absicht'), 10) || 0) + 1); localStorage.setItem('dkmn-absicht', n); } catch (e) { }
+        pflanze(n, true);
+    }
+    if (fest) { da = true; pflanze(Math.max(1, Math.min(MAX, +fest)), false); return; }
+    // gezaehlt wird nur, solange die Seite wirklich zu sehen ist
+    var sekunden = 0, uhr = setInterval(function () { if (!document.hidden && ++sekunden >= NACH) { clearInterval(uhr); los(); } }, 1000);
+})();
+</script>
+</body>
+</html>

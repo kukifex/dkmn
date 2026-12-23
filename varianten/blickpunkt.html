@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<!--
+    76 Blickpunkt
+    Idee:    Hunderte rot lackierte Staebe haengen an Draehten im Raum, scheinbar ohne Ordnung. Von genau einem Punkt aus fuegen sie sich
+             zu DKMN. Der Zeiger fuehrt den Betrachter durch die Halle; laesst man los, gleitet er an den einen Punkt zurueck.
+    Technik: WebGL2, echte Geometrie. Die Buchstaben werden senkrecht aufgeschnitten und jedes Stueck auf seinen Sehstrahlen in eine
+             eigene Tiefe geschoben. Licht einmal beim Laden auf der Grafikkarte gerechnet: 51 Punkte einer Lichtflaeche + 51 Richtungen
+             Himmelslicht, daraus weiche Schatten fuer Boden, Wand und jeden Stab. Danach kostet ein Bild fast nichts.
+    Schalter: ?ruhe = Blickpunkt, ?moment=1..4 = Standpunkte daneben.
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#e9e8e5">
+<title>DKMN</title>
+<style>
+    :root { --grund: #e9e8e5; --schrift: #55524e; --fokus: #c8371c; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--grund); }
+    body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+    h1 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #bild { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; cursor: crosshair; }
+    #bild:focus-visible { box-shadow: inset 0 0 0 2px var(--fokus); }
+    .ersatz { position: absolute; inset: 0; margin: auto; width: 74%; height: 74%; display: none; }
+    .kein-gl .ersatz { display: block; }
+    .kein-gl #bild { visibility: hidden; }
+    .fuss { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; pointer-events: none;
+        padding: 0 calc(22px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(22px + env(safe-area-inset-left));
+        font: 400 12px/1.4 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; letter-spacing: .02em; color: var(--schrift); }
+    .fuss a { color: inherit; text-decoration: none; pointer-events: auto; padding: 10px 14px 10px 0; margin: -10px 0; }
+    .fuss a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .fuss a:focus-visible { outline: 2px solid var(--fokus); outline-offset: 2px; }
+    #bild { cursor: grab; }
+    #bild:active { cursor: grabbing; }
+</style>
+</head>
+<body>
+<h1>DKMN</h1>
+<canvas id="bild" role="img" aria-label="Rote Stäbe hängen in einer weißen Halle und ergeben von einem Punkt aus die Buchstaben DKMN" tabindex="0"></canvas>
+<svg class="ersatz" aria-hidden="true"></svg>
+<div class="fuss"><span></span></div>
+<script>
+(function () {
+    'use strict';
+    // ---------- Gemeinsames: Schalter, eigene Buchstaben, Hilfen ----------
+    const ARG = new URLSearchParams(location.search);
+    const RUHE = ARG.has('ruhe'), MOMENT = parseInt(ARG.get('moment') || '0', 10) || 0, STARR = RUHE || MOMENT > 0;
+    const wenigBewegung = matchMedia('(prefers-reduced-motion: reduce)');
+    const klemme = (x, a, b) => x < a ? a : x > b ? b : x;
+    const weich = (a, b, x) => { x = klemme((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+
+    // Vier selbst gezeichnete Versalien einer kraeftigen Grotesk. Versalhoehe 1, y nach oben, Punkte im Umlauf.
+    function bogen(a, b, c, d, n) {
+        const r = [];
+        for (let i = 1; i <= n; i++) {
+            const t = i / n, s = 1 - t, p = s * s * s, q = 3 * s * s * t, u = 3 * s * t * t, v = t * t * t;
+            r.push([p * a[0] + q * b[0] + u * c[0] + v * d[0], p * a[1] + q * b[1] + u * c[1] + v * d[1]]);
+        }
+        return r;
+    }
+    const GLYPHEN = {
+        D: { w: .765, k: [
+            [[0, 0], [0, 1], [.335, 1], ...bogen([.335, 1], [.595, 1], [.765, .81], [.765, .5], 26), ...bogen([.765, .5], [.765, .19], [.595, 0], [.335, 0], 26)],
+            [[.205, .172], [.32, .172], ...bogen([.32, .172], [.468, .172], [.552, .292], [.552, .5], 22), ...bogen([.552, .5], [.552, .708], [.468, .828], [.32, .828], 22), [.205, .828]] ] },
+        K: { w: .79, k: [[[0, 0], [0, 1], [.205, 1], [.205, .6], [.505, 1], [.755, 1], [.43, .5667], [.79, 0], [.54, 0], [.2947, .3863], [.205, .2667], [.205, 0]]] },
+        M: { w: .93, k: [[[0, 0], [0, 1], [.287, 1], [.465, .285], [.643, 1], [.93, 1], [.93, 0], [.735, 0], [.735, .705], [.556, 0], [.374, 0], [.195, .705], [.195, 0]]] },
+        N: { w: .76, k: [[[0, 0], [0, 1], [.235, 1], [.56, .36], [.56, 1], [.76, 1], [.76, 0], [.525, 0], [.2, .64], [.2, 0]]] }
+    };
+    // Setzt DKMN in einer Zeile oder als DK / MN (auf gleiche Breite gebracht). Ursprung = Mitte des Satzes.
+    function setze(zweizeilig, luft) {
+        const zeilen = zweizeilig ? [['D', 'K', 1.07, .166], ['M', 'N', 1, .135]] : [['D', 'K', 'M', 'N']];
+        const aus = { konturen: [], b: 0, h: 0, buchstaben: [] };
+        const lege = (g, x, y, f) => {
+            const nr = aus.buchstaben.length;
+            aus.buchstaben.push({ g, x, y, b: GLYPHEN[g].w * f });
+            GLYPHEN[g].k.forEach((k, i) => aus.konturen.push({ nr, loch: i > 0, p: k.map(q => [x + q[0] * f, y + q[1]]) }));
+        };
+        if (zweizeilig) {
+            aus.h = 2 + luft;
+            zeilen.forEach((z, i) => {
+                const y = i ? 0 : 1 + luft, b1 = GLYPHEN[z[0]].w * z[2];
+                lege(z[0], 0, y, z[2]); lege(z[1], b1 + z[3], y, z[2]);
+                aus.b = Math.max(aus.b, b1 + z[3] + GLYPHEN[z[1]].w * z[2]);
+            });
+        } else {
+            const ab = [.1, .078, .14, 0]; let x = 0;
+            zeilen[0].forEach((g, i) => { lege(g, x, 0, 1); x += GLYPHEN[g].w + ab[i]; });
+            aus.b = x; aus.h = 1;
+        }
+        const mx = aus.b / 2, my = aus.h / 2;
+        aus.konturen.forEach(k => k.p.forEach(q => { q[0] -= mx; q[1] -= my; }));
+        aus.buchstaben.forEach(b => { b.x -= mx; b.y -= my; });
+        return aus;
+    }
+    // Vorzeichenbehafteter Abstand zum Satz (innen negativ), in Versalhoehen
+    function abstand(konturen, x, y) {
+        let d = 1e9, innen = false;
+        for (const k of konturen) {
+            const p = k.p;
+            for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+                const ax = p[j][0], ay = p[j][1], bx = p[i][0], by = p[i][1], ex = bx - ax, ey = by - ay, wx = x - ax, wy = y - ay;
+                let t = (wx * ex + wy * ey) / (ex * ex + ey * ey + 1e-12); t = t < 0 ? 0 : t > 1 ? 1 : t;
+                const qx = wx - ex * t, qy = wy - ey * t, e = qx * qx + qy * qy;
+                if (e < d) d = e;
+                if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) innen = !innen;
+            }
+        }
+        return innen ? -Math.sqrt(d) : Math.sqrt(d);
+    }
+    function ersatzbild(farbe) {
+        const s = setze(innerWidth < innerHeight * .95, .2), r = v => (v * 100).toFixed(1);
+        const weg = s.konturen.map(k => 'M' + k.p.map(q => r(q[0]) + ' ' + r(-q[1])).join('L') + 'Z').join('');
+        document.querySelector('.ersatz').innerHTML = '<path fill="' + farbe + '" fill-rule="evenodd" d="' + weg + '"/>';
+        document.querySelector('.ersatz').setAttribute('viewBox', [r(-s.b / 2), r(-s.h / 2), r(s.b), r(s.h)].join(' '));
+        document.documentElement.classList.add('kein-gl');
+    }
+    function programm(gl, vs, fs) {
+        const p = gl.createProgram();
+        [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(([t, q]) => {
+            const s = gl.createShader(t); gl.shaderSource(s, '#version 300 es\n' + q); gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+            gl.attachShader(p, s);
+        });
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+        const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+        for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); u[a] = gl.getUniformLocation(p, a); }
+        return { p, u };
+    }
+
+    // ---------- Halle (Meter) ----------
+    const VERSAL = 1.5, WEG = 10, WAND = -5.2, HALB = 13, VORN = 17, KB = 10, KT = 16, KH = 9;   // Karten: Boden 2KB x KT, Wand 2KB x KH
+    const N = 51, LMB = 12, LMS = 8;                                 // Lichtproben, Lichtkarte je Stab: 12 Stellen, 8 Spalten
+    const LICHT = norm([-.50, .60, .74]);
+    function norm(v) { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; }
+    const kreuz = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const skalar = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let saat = 5; const zufall = () => (saat = (saat * 16807) % 2147483647) / 2147483647;
+
+    // ---------- Skulptur: Buchstaben in senkrechte Staebe schneiden ----------
+    function schnitte(konturen, x) {                                 // Schnitte einer Senkrechten mit dem Umriss
+        const y = [];
+        for (const k of konturen) for (let i = 0, j = k.p.length - 1; i < k.p.length; j = i++) {
+            const a = k.p[j], b = k.p[i]; if ((a[0] > x) !== (b[0] > x)) y.push(a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]));
+        }
+        return y.sort((p, q) => p - q);
+    }
+    function zerlege(satz) {
+        const stab = .0285, stuecke = [];
+        satz.buchstaben.forEach((b, nr) => {
+            const ko = satz.konturen.filter(k => k.nr === nr), rund = b.g === 'D';
+            const xs = [...new Set(ko.flatMap(k => k.p.length > 20 ? [] : k.p.map(q => +q[0].toFixed(5))))];
+            if (rund) { const f = b.b / GLYPHEN.D.w; xs.push(b.x, b.x + .205 * f, b.x + .552 * f, b.x + b.b); }
+            xs.sort((p, q) => p - q);
+            const spalten = [];
+            for (let i = 0; i + 1 < xs.length; i++) {
+                const l = xs[i + 1] - xs[i]; if (l < 1e-4) continue; const n = Math.max(1, Math.round(l / stab));
+                for (let k = 0; k < n; k++) spalten.push([xs[i] + l * k / n, xs[i] + l * (k + 1) / n]);
+            }
+            for (const [x0, x1] of spalten) {
+                const n = rund ? 7 : 1, reihen = [], teil = k => rund ? 1 - (1 - k / n) * (1 - k / n) : k / n;   // zur Rundung hin dichter
+                const e = 2e-5;
+                for (let k = 0; k <= n; k++) reihen.push(schnitte(ko, klemme(x0 + (x1 - x0) * teil(k), x0 + e, x1 - e)));
+                const m = Math.max(...reihen.map(r => r.length >> 1));
+                for (let q = 0; q < m; q++) {
+                    const pkt = reihen.map((r, k) => ({ x: x0 + (x1 - x0) * teil(k), u: r[q * 2], o: r[q * 2 + 1] })).filter(p => p.o !== undefined);
+                    if (pkt.length < 2) continue;
+                    const lang = Math.max(...pkt.map(p => p.o - p.u)), teile = lang > .8 ? 3 : lang > .36 ? 2 : 1, mitte = pkt.map(p => [p.u, p.o]);
+                    let vor = 0;
+                    for (let t = 0; t < teile; t++) {
+                        const bis = t === teile - 1 ? 1 : (t + 1) / teile + (zufall() - .5) * .46 / teile, a = vor; vor = bis;
+                        stuecke.push(pkt.map((p, i) => [p.x, mitte[i][0] + (mitte[i][1] - mitte[i][0]) * a, mitte[i][0] + (mitte[i][1] - mitte[i][0]) * bis]));
+                    }
+                }
+            }
+        });
+        return stuecke;
+    }
+
+    // ---------- Shader ----------
+    const LICHTKARTE = `
+    uniform sampler2D uKarte; uniform vec2 uSum;
+    vec2 karte(vec2 uv) { return texture(uKarte, uv).rg / uSum; }`;
+    const TON = `
+    vec3 ton(vec3 c) { c *= .84; c = c * (1. + c * .10) / (1. + c * .34) * 1.05; c = clamp(c, 0., 1.); return mix(1.055 * pow(c, vec3(1. / 2.4)) - .055, 12.92 * c, step(c, vec3(.0031308))); }
+    float korn(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715)))) - .5; }`;
+    const KOPF = 'precision highp float; precision highp sampler2D; precision highp sampler2DShadow;\n';
+    const Q_VS = `in vec2 a; out vec2 v; void main() { v = a * .5 + .5; gl_Position = vec4(a, 0., 1.); }`;
+    // Raum: Boden, Rueckwand, Seiten
+    const R_VS = `in vec3 aP; in vec3 aN; uniform mat4 uM; out vec3 p; out vec3 n; void main() { p = aP; n = aN; gl_Position = uM * vec4(aP, 1.); }`;
+    const R_FS = KOPF + `in vec3 p; in vec3 n; out vec4 aus;
+    uniform sampler2D uBoden, uWand, uSpiegel; uniform vec2 uSumB, uSumW; uniform vec3 uAuge, uL; uniform vec2 uGr; uniform float uTon;` + TON + `
+    // Himmelslicht ist weich: aus einer groben Stufe gelesen, die Streuung der einzelnen Proben verschwindet
+    float grob(sampler2D t, vec2 uv) { float s = 0.; for (int i = 0; i < 9; i++) { vec2 o = vec2(float(i % 3) - 1., float(i / 3) - 1.); s += textureLod(t, uv + o * .022, 4.).g * (o.x == 0. ? 2. : 1.) * (o.y == 0. ? 2. : 1.); } return s / 16.; }
+    void main() {
+        vec3 sonne = vec3(1.50, 1.445, 1.35), himmel = vec3(.80, .83, .86), rot = vec3(.80, .10, .035);
+        vec3 al = vec3(.86, .855, .845); float k = 1., d = 1.; vec3 E;
+        // Lichtabfall: die Lichtflaeche steht links vorn
+        float ab = 1.10 / (1. + .0042 * dot(p - vec3(-3.5, 3., 1.), p - vec3(-3.5, 3., 1.)));
+        if (n.y > .5) {
+            vec2 uv = vec2(p.x / ${2 * KB}. + .5, (p.z - (${WAND})) / ${KT}.);
+            vec2 e = vec2(texture(uBoden, uv).r, grob(uBoden, uv)) / uSumB; vec2 r = smoothstep(vec2(0.), vec2(.06), uv) * smoothstep(vec2(1.), vec2(.94), uv); r.y = smoothstep(1., .94, uv.y);
+            e = mix(vec2(1.), e, r.x * r.y); k = e.x; d = e.y;
+            float ecke = 1. - .34 * exp(-(p.z - (${WAND})) * 1.1) - .2 * exp(-(p.z - (${WAND})) * 7.);
+            al = vec3(.75, .743, .73);
+            E = sonne * ab * uL.y * k + himmel * d * ecke + rot * (1. - d) * .30 + rot * (1. - k) * .04;
+        } else if (n.z > .5) {
+            vec2 uv = vec2(p.x / ${2 * KB}. + .5, p.y / ${KH}.);
+            vec2 e = vec2(texture(uWand, uv).r, grob(uWand, uv)) / uSumW; float r = smoothstep(0., .06, uv.x) * smoothstep(1., .94, uv.x) * smoothstep(1., .9, uv.y);
+            e = mix(vec2(1.), e, r); k = e.x; d = e.y;
+            float ecke = 1. - .30 * exp(-p.y * 1.0) - .12 * exp(-p.y * 6.);
+            E = sonne * ab * uL.z * .92 * k + himmel * .72 * d * ecke + rot * (1. - d) * .30 + vec3(.10, .098, .092) * exp(-p.y * .5);
+        } else {
+            E = vec3(1.62, 1.60, 1.55) * (1. - .22 * exp(-p.y * .9)) * mix(1., ab, .3);
+        }
+        vec3 c = al * E;
+        if (n.z > .5 && p.y < .024) c *= .30;                           // Schattenfuge am Wandfuss
+        if (n.y > .5 && uTon > .5) {                                      // seidenmatter Boden spiegelt sehr weich
+            vec3 v = normalize(uAuge - p); float f = .045 + .75 * pow(1. - v.y, 5.);
+            vec2 s = gl_FragCoord.xy / uGr; vec4 r = vec4(0.);
+            for (int i = -2; i <= 2; i++) r += textureLod(uSpiegel, s + vec2(0., float(i) * .011), 3.2) * (i == 0 ? .3 : (i == 1 || i == -1) ? .22 : .13);
+            c = mix(c, mix(vec3(.95), r.rgb / max(r.a, 1e-3), r.a), min(.5, f) * .75);
+        }
+        aus = vec4(ton(c) + korn(gl_FragCoord.xy) / 255., 1.);
+    }`;
+    const S_VS = `in vec3 aP; in vec3 aN; in vec2 aK; uniform mat4 uM; uniform float uSpiegeln; out vec3 p; out vec3 n; out vec2 k;
+    void main() { p = aP; n = aN; k = aK; vec3 q = aP; if (uSpiegeln > .5) q.y = -q.y; gl_Position = uM * vec4(q, 1.); }`;
+    const S_FS = KOPF + `in vec3 p; in vec3 n; in vec2 k; out vec4 aus; uniform vec3 uAuge, uL; uniform float uSpiegeln;` + LICHTKARTE + TON + `
+    void main() {
+        vec2 e = karte(k); vec3 N = normalize(n), V = normalize(uAuge - p), H = normalize(V + uL);
+        vec3 lack = vec3(.66, .042, .014);                              // Zinnober
+        float nl = max(dot(N, uL), 0.), nv = max(dot(N, V), .02), nh = max(dot(N, H), 0.), vh = max(dot(V, H), 0.);
+        float sicht = nl > .02 ? clamp(e.x / nl, 0., 1.) : 0.;
+        vec3 E = vec3(1.62, 1.55, 1.44) * e.x * 1.0 + vec3(.80, .80, .80) * e.y * 1.05
+               + vec3(.62, .55, .50) * (.34 - .24 * N.y) * (.5 + .5 * e.y) + vec3(.62, .30, .24) * (1. - sicht);
+        vec3 c = lack * E;
+        float a = .19, dd = nh * nh * (a * a - 1.) + 1., D = a * a / (3.14159 * dd * dd), kk = .2;     // matter Lack: breiter GGX-Glanz
+        float G = 1. / ((nl * (1. - kk) + kk) * (nv * (1. - kk) + kk) * 4.), F = .04 + .96 * pow(1. - vh, 5.);
+        c += vec3(1.62, 1.55, 1.44) * D * G * F * nl * sicht * .5;
+        c += (.03 + .5 * pow(1. - nv, 5.)) * vec3(.8) * (.3 + .7 * e.y);
+        // kein fruehes return: das bringt den Software-Renderer (SwiftShader) mit Kantenglaettung zum Absturz
+        aus = uSpiegeln > .5 ? vec4(c, 1.) * exp(-p.y * .55) : vec4(ton(c) + korn(gl_FragCoord.xy) / 255., 1.);
+    }`;
+    const D_VS = `in vec4 aD; uniform mat4 uM; uniform vec2 uGr; uniform float uDicke; out float al; out float t;
+    void main() { vec4 q = uM * vec4(aD.xyz, 1.); float px = uDicke / q.w, b = max(px, 1.15); al = min(1., px / b); t = aD.w; q.x += aD.w * (b * .5 + .5) / uGr.x * 2. * q.w; al *= 1.; gl_Position = q; }`;
+    const D_FS = KOPF + `in float al; in float t; out vec4 aus; void main() { float a = al * smoothstep(1., .35, abs(t)); aus = vec4(vec3(.36, .35, .34), a * .5); }`;
+    // Licht backen: Schattenriss der Staebe auf Boden/Wand, Tiefenkarte fuer die Staebe untereinander
+    const P_VS = `in vec3 aP; uniform vec3 uL; uniform int uArt; uniform mat4 uM;
+    void main() {
+        if (uArt == 0) { vec3 q = aP - uL * (aP.y / uL.y); gl_Position = vec4(q.x / ${KB}., (q.z - (${WAND})) / ${KT}. * 2. - 1., 0., 1.); }
+        else if (uArt == 1) { vec3 q = aP - uL * ((aP.z - (${WAND})) / uL.z); gl_Position = vec4(q.x / ${KB}., q.y / ${KH}. * 2. - 1., 0., 1.); }
+        else gl_Position = uM * vec4(aP, 1.);
+    }`;
+    const P_FS = KOPF + `out vec4 aus; void main() { aus = vec4(0.); }`;
+    const M_FS = KOPF + `in vec2 v; out vec4 aus; uniform sampler2D uT; uniform vec4 uW; void main() { aus = uW * texture(uT, v).r; }`;
+    const A_FS = KOPF + `in vec2 v; out vec4 aus; uniform sampler2D uOrt, uNor; uniform sampler2DShadow uTiefe; uniform mat4 uM; uniform vec3 uL; uniform vec4 uW;
+    void main() {
+        ivec2 i = ivec2(gl_FragCoord.xy); vec3 n = texelFetch(uNor, i, 0).xyz; float nl = max(0., dot(n, uL)); vec3 p = texelFetch(uOrt, i, 0).xyz + n * .008;
+        vec4 q = uM * vec4(p, 1.); vec3 s = q.xyz * .5 + .5; s.z -= .0011;
+        aus = uW * nl * texture(uTiefe, s);
+    }`;
+
+    // ---------- Zustand ----------
+    const bild = document.getElementById('bild');
+    let gl, P = {}, vaoS, vaoR, vaoQ, vaoD, vbS, vbD, nS = 0, nD = 0, T = {}, F = {}, hf = false, W = 0, H = 0, cw = 1, ch = 1, dpr = 1, stufe = 0;
+    let zwei = null, satz, mitteY = 1.75, kartenHoehe = 1, probe = 0, sum = [0, 0, 0, 0, 0, 0], proben = [], auge0, tiefe = 3.3, sp = [1, 1];
+    const STUFEN = [1, .82, .68, .55], SM = 1024, KM = 768;
+
+    const bindeAttr = (pr, name, g, stride, off) => { const a = gl.getAttribLocation(pr.p, name); if (a < 0) return; gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, g, gl.FLOAT, false, stride, off); };
+    function textur(w, h, inn, fmt, typ, filt, daten) {
+        const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, inn, w, h, 0, fmt, typ, daten || null);
+        [[gl.TEXTURE_MIN_FILTER, filt], [gl.TEXTURE_MAG_FILTER, filt === gl.LINEAR_MIPMAP_LINEAR ? gl.LINEAR : filt], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]].forEach(e => gl.texParameteri(gl.TEXTURE_2D, e[0], e[1]));
+        return t;
+    }
+    function ziel(tex, tiefeTex) {
+        const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+        if (tex) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        if (tiefeTex) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tiefeTex, 0);
+        if (!tex) { gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE); }
+        return f;
+    }
+    // Attributplaetze fest, damit ein VAO mit mehreren Programmen laeuft
+    function prog(vs, fs, orte) {
+        const p = gl.createProgram();
+        [[gl.VERTEX_SHADER, KOPF.replace('precision highp sampler2DShadow;', '') + vs], [gl.FRAGMENT_SHADER, fs]].forEach(([t, q]) => {
+            const s = gl.createShader(t); gl.shaderSource(s, '#version 300 es\n' + q); gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s)); gl.attachShader(p, s);
+        });
+        orte.forEach((n, i) => gl.bindAttribLocation(p, i, n)); gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+        const u = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0; i < n; i++) { const a = gl.getActiveUniform(p, i).name; u[a] = gl.getUniformLocation(p, a); }
+        return { p, u };
+    }
+    function glAufbau() {
+        gl = bild.getContext('webgl2', { alpha: false, antialias: true, depth: true, preserveDrawingBuffer: STARR });
+        if (!gl) throw new Error('kein WebGL2');
+        hf = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+        const o3 = ['aP', 'aN', 'aK'];
+        P.raum = prog(R_VS, R_FS, o3); P.stab = prog(S_VS, S_FS, o3); P.draht = prog(D_VS, D_FS, ['aD']); P.riss = prog(P_VS, P_FS, o3);
+        P.misch = prog(Q_VS, M_FS, ['a']); P.karte = prog(Q_VS, A_FS, ['a']);
+        const puffer = (d) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); if (d) gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d), gl.STATIC_DRAW); return b; };
+        vaoQ = gl.createVertexArray(); gl.bindVertexArray(vaoQ); puffer([-1, -1, 3, -1, -1, 3]); bindeAttr(P.misch, 'a', 2, 0, 0);
+        // Raum
+        const r = [], fl = (a, b, c, d, n) => [a, b, c, a, c, d].forEach(p => r.push(...p, ...n)), X = HALB, Y = 16, Z0 = WAND, Z1 = VORN;
+        fl([-X, 0, Z0], [X, 0, Z0], [X, 0, Z1], [-X, 0, Z1], [0, 1, 0]); fl([-X, 0, Z0], [X, 0, Z0], [X, Y, Z0], [-X, Y, Z0], [0, 0, 1]);
+        fl([-X, 0, Z0], [-X, 0, Z1], [-X, Y, Z1], [-X, Y, Z0], [1, 0, 0]); fl([X, 0, Z0], [X, 0, Z1], [X, Y, Z1], [X, Y, Z0], [-1, 0, 0]);
+        fl([-X, 0, Z1], [X, 0, Z1], [X, Y, Z1], [-X, Y, Z1], [0, 0, -1]);
+        vaoR = gl.createVertexArray(); gl.bindVertexArray(vaoR); puffer(r); bindeAttr(P.raum, 'aP', 3, 24, 0); bindeAttr(P.raum, 'aN', 3, 24, 12);
+        vaoS = gl.createVertexArray(); gl.bindVertexArray(vaoS); vbS = puffer(); bindeAttr(P.stab, 'aP', 3, 32, 0); bindeAttr(P.stab, 'aN', 3, 32, 12); bindeAttr(P.stab, 'aK', 2, 32, 24);
+        vaoD = gl.createVertexArray(); gl.bindVertexArray(vaoD); vbD = puffer(); bindeAttr(P.draht, 'aD', 4, 0, 0);
+        const inn = hf ? gl.RGBA16F : gl.RGBA8, typ = hf ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE; T = {}; F = {};
+        T.riss = textur(KM, KM, gl.R8, gl.RED, gl.UNSIGNED_BYTE, gl.LINEAR); F.riss = ziel(T.riss);
+        T.boden = textur(KM, KM, inn, gl.RGBA, typ, gl.LINEAR_MIPMAP_LINEAR); F.boden = ziel(T.boden);
+        T.wand = textur(KM, KM, inn, gl.RGBA, typ, gl.LINEAR_MIPMAP_LINEAR); F.wand = ziel(T.wand);
+        T.tiefe = textur(SM, SM, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+        F.tiefe = ziel(null, T.tiefe);
+        zwei = null; W = 0; groesse();
+    }
+
+    // ---------- Aufbau der Skulptur ----------
+    function skulptur() {
+        saat = 11; satz = setze(zwei, .2);
+        mitteY = zwei ? 2.62 : 1.78; tiefe = zwei ? 2.5 : 3.35; auge0 = [0, mitteY, WEG];
+        const st = zerlege(satz), n = st.length;
+        // Tiefen: gleichmaessig verteilt und gemischt, Nachbarn liegen weit auseinander
+        const tz = []; for (let i = 0; i < n; i++) tz.push((i + .5) / n); for (let i = n - 1; i > 0; i--) { const j = Math.floor(zufall() * (i + 1)); [tz[i], tz[j]] = [tz[j], tz[i]]; }
+        for (let i = 1; i < n - 1; i++) if (Math.abs(tz[i] - tz[i - 1]) < .14) { const j = Math.floor(zufall() * n); [tz[i], tz[j]] = [tz[j], tz[i]]; }
+        kartenHoehe = Math.ceil(n * 6 / LMS); const kB = LMB * LMS, kH = kartenHoehe, ort = new Float32Array(kB * kH * 4), nor = new Float32Array(kB * kH * 4);
+        const v = [], dr = [], e = .0008;                                  // e: hauchduenne Zugabe, damit am Blickpunkt keine Fuge blitzt
+        const strahl = (x, y, z) => { const s = (WEG - z) / WEG; return [x * VERSAL * s, mitteY + y * VERSAL * s, z]; };
+        st.forEach((s, i) => {
+            const z1 = (tz[i] * 2 - 1) * tiefe, dick = .042 + .03 * zufall(), z0 = z1 - dick;
+            const m = s.length - 1, vorn = [], hint = [];
+            const pkt = s.map((p, k) => [p[0] + (k === 0 ? -e : k === m ? e : 0), p[1] - e, p[2] + e]);
+            pkt.forEach(p => vorn.push([p[0], p[1]])); pkt.slice().reverse().forEach(p => vorn.push([p[0], p[2]]));
+            const a = vorn.map(p => strahl(p[0], p[1], z1)), b = vorn.map(p => strahl(p[0], p[1], z0)), y0 = Math.min(...a.map(q => q[1])), y1 = Math.max(...a.map(q => q[1]));
+            const uv = (reihe, y) => { const r = i * 6 + reihe, sp = r % LMS, ze = Math.floor(r / LMS); return [(sp * LMB + .5 + klemme((y - y0) / (y1 - y0 + 1e-6), 0, 1) * (LMB - 1)) / kB, (ze + .5) / kH]; };
+            const dreieck = (p, q, r, nn, reihe) => [p, q, r].forEach(w => v.push(...w, ...nn, ...uv(reihe, w[1])));
+            for (let k = 0; k < m; k++) {                                      // Streifen zwischen Unter- und Oberkante
+                const o = a.length - 1;
+                for (const [f, nn, q] of [[a, [0, 0, 1], 0], [b, [0, 0, -1], 1]]) { dreieck(f[k], f[k + 1], f[o - k - 1], nn, q); dreieck(f[k], f[o - k - 1], f[o - k], nn, q); }
+            }
+            const mx = a.reduce((t, q) => t + q[0], 0) / a.length, my = (y0 + y1) / 2, L = pkt.length;
+            for (let k = 0; k < a.length; k++) {
+                const j = (k + 1) % a.length, nn = norm(kreuz([a[j][0] - a[k][0], a[j][1] - a[k][1], 0], [b[k][0] - a[k][0], b[k][1] - a[k][1], b[k][2] - a[k][2]]));
+                const mm = [(a[k][0] + a[j][0]) / 2 - mx, (a[k][1] + a[j][1]) / 2 - my]; if (nn[0] * mm[0] + nn[1] * mm[1] < 0) { nn[0] *= -1; nn[1] *= -1; nn[2] *= -1; }
+                const reihe = k === L - 1 ? 2 : k === a.length - 1 ? 3 : k < L - 1 ? 4 : 5;            // rechts, links, unten, oben
+                dreieck(a[k], b[k], b[j], nn, reihe); dreieck(a[k], b[j], a[j], nn, reihe);
+            }
+            // Messpunkte der Lichtkarte
+            const x0 = Math.min(...a.map(q => q[0])), x1 = Math.max(...a.map(q => q[0])), zm = (z0 + z1) / 2;
+            for (let r = 0; r < 6; r++) for (let j = 0; j < LMB; j++) {
+                const f = .04 + .92 * j / (LMB - 1), y = y0 + (y1 - y0) * f, q = i * 6 + r, o = (Math.floor(q / LMS) * kB + (q % LMS) * LMB + j) * 4;
+                // schraege Enden: Punkt liegt in der Mitte der Breite, wo der Stab dort noch Material hat
+                let xm = mx; { const xs = []; for (let k = 0; k < a.length; k++) { const g = a[k], h = a[(k + 1) % a.length]; if ((g[1] > y) !== (h[1] > y)) xs.push(g[0] + (h[0] - g[0]) * (y - g[1]) / (h[1] - g[1])); } if (xs.length > 1) { xs.sort((p, q) => p - q); xm = (xs[0] + xs[xs.length - 1]) / 2; } }
+                const pp = [[xm, y, z1], [xm, y, z0], [x1, y, zm], [x0, y, zm], [mx, y0, zm], [mx, y1, zm]][r], nn = [[0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0], [0, -1, 0], [0, 1, 0]][r];
+                ort.set(pp, o); nor.set(nn, o);
+            }
+            // Aufhaengung
+            const oben = pkt.reduce((t, p) => p[2] > t[1] ? [p[0], p[2]] : t, [0, -9]), w = strahl((pkt[0][0] + pkt[m][0]) / 2, (pkt[0][2] + pkt[m][2]) / 2, zm);
+            [[0, -1], [0, 1], [1, 1], [0, -1], [1, 1], [1, -1]].forEach(([h, t]) => dr.push(w[0], h ? 15 : w[1], w[2], t));
+        });
+        nS = v.length / 8; nD = dr.length / 4;
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbS); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbD); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(dr), gl.STATIC_DRAW);
+        ['ort', 'nor', 'karte'].forEach(k => T[k] && gl.deleteTexture(T[k])); if (F.karte) gl.deleteFramebuffer(F.karte);
+        T.ort = textur(kB, kH, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST, ort); T.nor = textur(kB, kH, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST, nor);
+        T.karte = textur(kB, kH, hf ? gl.RGBA16F : gl.RGBA8, gl.RGBA, hf ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, gl.LINEAR); F.karte = ziel(T.karte);
+        // Lichtproben: Lichtflaeche (Scheibe, ca. 3,5 Grad) und Himmel, gut gestreut
+        proben = []; probe = 0; sum = [0, 0, 0, 0, 0, 0];
+        const t1 = norm(kreuz(LICHT, [0, 1, 0])), t2 = kreuz(t1, LICHT);
+        for (let i = 0; i < N; i++) {
+            const k = (i * 20) % N, r = .062 * Math.sqrt((k + .5) / N), w = k * 2.39996, a = r * Math.cos(w), b = r * Math.sin(w);
+            proben.push({ d: norm([LICHT[0] + t1[0] * a + t2[0] * b, LICHT[1] + t1[1] * a + t2[1] * b, LICHT[2] + t1[2] * a + t2[2] * b]), himmel: 0 });
+            const y = .04 + .96 * (k + .5) / N, q = Math.sqrt(1 - y * y), z = i * 2.39996 * 7 + 1; proben.push({ d: [q * Math.cos(z), y, q * Math.sin(z)], himmel: 1 });
+        }
+        [F.boden, F.wand, F.karte].forEach(f => { gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); });
+    }
+
+    // eine Lichtprobe in alle Karten einrechnen
+    function backe(anzahl) {
+        const g8 = w => Math.round(255 * w) / 255;                           // Gewichte in 8-Bit-Stufen, damit auch ohne Gleitkomma-Ziel exakt
+        gl.disable(gl.CULL_FACE);
+        for (; anzahl > 0 && probe < proben.length; anzahl--, probe++) {
+            const { d, himmel } = proben[probe], w = 1 / N;
+            for (let art = 0; art < 2; art++) {
+                const c = art ? d[2] : d[1]; if (c < .03) continue; const g = Math.max(1 / 255, g8(w * (himmel ? 1.4 : 1) * (himmel ? c : 1)));
+                gl.bindFramebuffer(gl.FRAMEBUFFER, F.riss); gl.viewport(0, 0, KM, KM); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.clearColor(1, 1, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.useProgram(P.riss.p); gl.uniform3fv(P.riss.u.uL, d); gl.uniform1i(P.riss.u.uArt, art); gl.bindVertexArray(vaoS); gl.drawArrays(gl.TRIANGLES, 0, nS);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, art ? F.wand : F.boden); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+                gl.useProgram(P.misch.p); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.riss); gl.uniform1i(P.misch.u.uT, 0);
+                gl.uniform4f(P.misch.u.uW, himmel ? 0 : g, himmel ? g : 0, 0, 0); gl.bindVertexArray(vaoQ); gl.drawArrays(gl.TRIANGLES, 0, 3); sum[art * 2 + himmel] += g;
+            }
+            // Staebe untereinander
+            const R = zwei ? 5.4 : 6.2, r = norm(Math.abs(d[1]) > .98 ? [1, 0, 0] : kreuz([0, 1, 0], d)), u = kreuz(d, r), c = [0, mitteY, 0];
+            const M = [r[0] / R, u[0] / R, -d[0] / R, 0, r[1] / R, u[1] / R, -d[1] / R, 0, r[2] / R, u[2] / R, -d[2] / R, 0, -skalar(r, c) / R, -skalar(u, c) / R, skalar(d, c) / R, 1];
+            gl.bindFramebuffer(gl.FRAMEBUFFER, F.tiefe); gl.viewport(0, 0, SM, SM); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.clear(gl.DEPTH_BUFFER_BIT);
+            gl.useProgram(P.riss.p); gl.uniform1i(P.riss.u.uArt, 2); gl.uniformMatrix4fv(P.riss.u.uM, false, M); gl.bindVertexArray(vaoS); gl.drawArrays(gl.TRIANGLES, 0, nS);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, F.karte); gl.viewport(0, 0, LMB * LMS, kartenHoehe); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+            const k = P.karte; gl.useProgram(k.p); [['uOrt', T.ort], ['uNor', T.nor], ['uTiefe', T.tiefe]].forEach(([nn, t], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(k.u[nn], i); });
+            const g = g8(w * (himmel ? 1.4 : 1)); gl.uniformMatrix4fv(k.u.uM, false, M); gl.uniform3fv(k.u.uL, d); gl.uniform4f(k.u.uW, himmel ? 0 : g, himmel ? g : 0, 0, 0);
+            gl.bindVertexArray(vaoQ); gl.drawArrays(gl.TRIANGLES, 0, 3); sum[4 + himmel] += himmel ? g * .5 : g;                  // offener Himmel ueber einer waagerechten Flaeche = 1
+        }
+        gl.activeTexture(gl.TEXTURE0); [T.boden, T.wand].forEach(q => { gl.bindTexture(gl.TEXTURE_2D, q); gl.generateMipmap(gl.TEXTURE_2D); });
+    }
+
+    // ---------- Kamera ----------
+    // Standpunkt: Winkel um die Skulptur, Hoehe, Naehe; 0/0/0 ist der eine Punkt
+    const kam = { x: [0, 0, 0], v: [0, 0, 0], z: [0, 0, 0] };
+    function matrix(aspekt) {
+        const [phi, hy, nah] = kam.x, r = WEG - nah, C = [0, mitteY, 0], A = [Math.sin(phi) * r, mitteY + hy, Math.cos(phi) * r];
+        const f = norm([C[0] - A[0], C[1] - A[1] + hy * .10, C[2] - A[2]]), s = norm(kreuz(f, [0, 1, 0])), u = kreuz(s, f);
+        // Brennweite so, dass der Satz am Blickpunkt genau in das Format passt
+        const bB = satz.b * VERSAL, bH = satz.h * VERSAL, halbB = Math.max(bB / (zwei ? .80 : .775), bH / (zwei ? .66 : .50) * aspekt) / 2 / WEG, halbH = halbB / aspekt;
+        const n = .3, w = 60, hub = zwei ? -.02 : -.075, a = 1 / halbB, b = 1 / halbH, c = -(w + n) / (w - n), d = -2 * w * n / (w - n);
+        const V = [s[0], u[0], -f[0], s[1], u[1], -f[1], s[2], u[2], -f[2]], t = [-skalar(s, A), -skalar(u, A), skalar(f, A)], M = new Float32Array(16);
+        for (let i = 0; i < 3; i++) { M[i * 4] = a * V[i * 3]; M[i * 4 + 1] = b * V[i * 3 + 1] + hub * V[i * 3 + 2]; M[i * 4 + 2] = c * V[i * 3 + 2]; M[i * 4 + 3] = -V[i * 3 + 2]; }
+        M[12] = a * t[0]; M[13] = b * t[1] + hub * t[2]; M[14] = c * t[2] + d; M[15] = -t[2];
+        return { M, A, pxProM: W * .5 * a };
+    }
+
+    function groesse() {
+        cw = bild.clientWidth || innerWidth; ch = bild.clientHeight || innerHeight;
+        dpr = Math.max(.7, Math.min(devicePixelRatio || 1, 2, Math.max(1, Math.sqrt(3.4e6 / (cw * ch)))) * STUFEN[stufe]);
+        const w = Math.round(cw * dpr), h = Math.round(ch * dpr), z = cw < ch * .95;
+        if (z !== zwei) { zwei = z; skulptur(); }
+        if (w === W && h === H) return;
+        W = bild.width = w; H = bild.height = h;
+        if (T.spiegel) { gl.deleteTexture(T.spiegel); gl.deleteRenderbuffer(T.sTiefe); gl.deleteFramebuffer(F.spiegel); }
+        sp = [Math.max(8, W >> 1), Math.max(8, H >> 1)];
+        T.spiegel = textur(sp[0], sp[1], gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR_MIPMAP_LINEAR); F.spiegel = ziel(T.spiegel);
+        T.sTiefe = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, T.sTiefe); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, sp[0], sp[1]);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, T.sTiefe);
+    }
+
+    function male() {
+        const { M, A, pxProM } = matrix(W / H), tex = (i, t) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); };
+        const staebe = spiegeln => {
+            const s = P.stab; gl.useProgram(s.p); tex(0, T.karte); gl.uniform1i(s.u.uKarte, 0); gl.uniform2f(s.u.uSum, sum[4], sum[5]);
+            gl.uniformMatrix4fv(s.u.uM, false, M); gl.uniform3fv(s.u.uAuge, A); gl.uniform3fv(s.u.uL, LICHT); gl.uniform1f(s.u.uSpiegeln, spiegeln);
+            gl.bindVertexArray(vaoS); gl.drawArrays(gl.TRIANGLES, 0, nS);
+        };
+        gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.CULL_FACE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, F.spiegel); gl.viewport(0, 0, sp[0], sp[1]); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); staebe(1);
+        tex(0, T.spiegel); gl.generateMipmap(gl.TEXTURE_2D);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(.9, .9, .89, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        staebe(0);
+        const r = P.raum; gl.useProgram(r.p); tex(0, T.boden); tex(1, T.wand); tex(2, T.spiegel); gl.uniform1i(r.u.uBoden, 0); gl.uniform1i(r.u.uWand, 1); gl.uniform1i(r.u.uSpiegel, 2);
+        gl.uniform2f(r.u.uSumB, sum[0], sum[1]); gl.uniform2f(r.u.uSumW, sum[2], sum[3]); gl.uniform3fv(r.u.uAuge, A); gl.uniform3fv(r.u.uL, LICHT); gl.uniform2f(r.u.uGr, W, H); gl.uniform1f(r.u.uTon, 1);
+        gl.uniformMatrix4fv(r.u.uM, false, M); gl.bindVertexArray(vaoR); gl.drawArrays(gl.TRIANGLES, 0, 30);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+        const d = P.draht; gl.useProgram(d.p); gl.uniformMatrix4fv(d.u.uM, false, M); gl.uniform2f(d.u.uGr, W, H); gl.uniform1f(d.u.uDicke, .0016 * pxProM); gl.bindVertexArray(vaoD); gl.drawArrays(gl.TRIANGLES, 0, nD);
+        gl.depthMask(true);
+    }
+
+    // ---------- Bewegung ----------
+    const finger = new Map(); let wunsch = [0, 0], zeit = 0, zuletzt = -99, flug = -1, flugS = 1, halten = false;
+    function schritt(dt) {
+        zeit += dt; const ruhig = wenigBewegung.matches, los = !halten && zeit - zuletzt > 1.5;
+        if (los) { const q = Math.exp(-dt * 1.7); wunsch[0] *= q; wunsch[1] *= q; }
+        let z0 = wunsch[0], z1 = wunsch[1], z2 = Math.abs(wunsch[0]) * .9;
+        if (flug >= 0) {                                                       // grosse Geste: ein weiter Bogen durch die Halle und zurueck
+            flug += dt; const t = flug / 6.2, k = Math.sin(Math.PI * klemme(t, 0, 1)); z0 += flugS * 1.12 * k * (ruhig ? .3 : 1); z1 += .9 * Math.sin(Math.PI * 1.4 * klemme(t, 0, .714)) * (ruhig ? .3 : 1); z2 += 1.9 * k * k; if (t >= 1) flug = -1;
+        }
+        if (!ruhig && !STARR) { z0 += .0032 * Math.sin(zeit * .31) + .0021 * Math.sin(zeit * .173 + 1); z1 += .018 * Math.sin(zeit * .23 + 2) + .012 * Math.sin(zeit * .127); }
+        const Z = [z0, z1, z2], n = Math.max(1, Math.ceil(dt / .008)), h = dt / n;
+        for (let s = 0; s < n; s++) for (let i = 0; i < 3; i++) { const w = i === 2 ? 2.6 : 3.3; kam.v[i] += (w * w * (Z[i] - kam.x[i]) - 2 * w * kam.v[i]) * h; kam.x[i] += kam.v[i] * h; }
+    }
+    function geste() { if (flug < 0) { flug = 0; flugS = kam.x[0] > 0.05 ? -1 : flugS * -1; } wecke(); }
+
+    let laeuft = 0, vorher = 0, mittel = 16, zaehler = 0, takt = 0;
+    function wecke() { if (!laeuft && !document.hidden && !STARR) { vorher = 0; laeuft = requestAnimationFrame(bildschritt); } }
+    function bildschritt(t) {
+        laeuft = 0; if (document.hidden || gl.isContextLost()) return;
+        const dt = vorher ? t - vorher : 16; vorher = t;
+        const aktiv = Math.abs(kam.v[0]) + Math.abs(kam.v[1]) * .3 > .004 || halten || flug >= 0 || probe < proben.length;
+        if (dt < 200 && aktiv && probe >= proben.length) { mittel += (dt - mittel) * .06; if (++zaehler > 60 && mittel > 23 && stufe < STUFEN.length - 1) { stufe++; zaehler = 0; mittel = 16; } }
+        groesse(); if (probe < proben.length) backe(probe < 12 ? 12 : 6);
+        schritt(Math.min(dt, 50) / 1000); takt ^= 1;
+        if (aktiv || takt) male();
+        if (wenigBewegung.matches && !aktiv) return;
+        laeuft = requestAnimationFrame(bildschritt);
+    }
+
+    const weite = () => zwei ? 1.0 : 1.08;
+    function fuehre(dx, dy) { wunsch[0] = klemme(wunsch[0] - dx, -weite(), weite()); wunsch[1] = klemme(wunsch[1] + dy, -.95, 2.1); zuletzt = zeit; wecke(); }
+    bild.addEventListener('pointerdown', e => { try { bild.setPointerCapture(e.pointerId); } catch (_) { } finger.set(e.pointerId, [e.clientX, e.clientY]); halten = true; zuletzt = zeit; wecke(); });
+    bild.addEventListener('pointermove', e => {
+        const a = finger.get(e.pointerId), n = Math.max(1, halten ? finger.size : 1); finger.set(e.pointerId, [e.clientX, e.clientY]); if (!a) return;
+        const m = Math.min(cw, ch * 1.4), g = (halten ? 2.3 : 1.45) / n; fuehre((e.clientX - a[0]) / m * g, (e.clientY - a[1]) / m * g * 2.2);
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => bild.addEventListener(n, e => { if (e.pointerType !== 'mouse' || n === 'pointerleave') finger.delete(e.pointerId); if (n !== 'pointerleave') { halten = e.pointerType !== 'mouse' && finger.size > 0; zuletzt = zeit - .9; } wecke(); }));
+    bild.addEventListener('keydown', e => {
+        const s = { ArrowLeft: [.16, 0], ArrowRight: [-.16, 0], ArrowUp: [0, .3], ArrowDown: [0, -.3] }[e.key];
+        if (s) { fuehre(s[0], s[1]); zuletzt = zeit + 1.2; e.preventDefault(); }
+        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); geste(); }
+        else if (e.key === 'Escape') { wunsch = [0, 0]; wecke(); }
+    });
+    ['touchstart', 'touchmove', 'gesturestart'].forEach(n => bild.addEventListener(n, e => e.preventDefault(), { passive: false }));
+    document.addEventListener('visibilitychange', wecke);
+    addEventListener('resize', () => { if (STARR) standbild(); else wecke(); });
+    bild.addEventListener('webglcontextlost', e => { e.preventDefault(); cancelAnimationFrame(laeuft); laeuft = 0; });
+    bild.addEventListener('webglcontextrestored', () => { glAufbau(); STARR ? standbild() : wecke(); });
+
+    function standbild() {
+        const s = [[0, 0, 0], [.17, .12, .2], [.62, .55, .9], [-1.02, 1.5, 1.8], [-.42, -.75, 2.2]][MOMENT] || [0, 0, 0];
+        for (let i = 0; i < 3; i++) kam.x[i] = s[i];
+        groesse(); const weiter = () => { backe(8); gl.finish(); if (probe < proben.length) setTimeout(weiter, 0); else male(); }; weiter();
+    }
+
+    try {
+        glAufbau();
+        if (STARR) standbild();
+        else { if (!wenigBewegung.matches) { kam.x[0] = -.56; kam.x[1] = .7; kam.x[2] = 1; kam.v[0] = .35; } wecke(); }
+    } catch (f) { if (ARG.has('test')) document.querySelector('.fuss span').textContent = f.message; ersatzbild('#c8371c'); }
+})();
+</script>
+</body>
+</html>

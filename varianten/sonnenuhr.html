@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#3a80c6">
+<title>DKMN</title>
+<style>
+    /* 27 Sonnenuhr: DKMN steht als vier schwere Buchstaben in der Ebene, Blick nach Süden; Himmel, Licht und Schatten
+       folgen der wirklichen Uhrzeit (berechneter Stand von Sonne und Mond), die Leiste unten dreht den Tag.
+       Schrift: Rockwell Extra Bold (Buchstaben als Vektorform), Text Rockwell, Ersatz Roboto Slab / Georgia.
+       Schalter: ?zeit=HH:MM und ?datum=JJJJ-MM-TT. */
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; background: #17161b; color: #f4ecdc;
+        font: 17px/1.35 Rockwell, 'Roboto Slab', Georgia, serif; }
+    .weg { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .bild { flex: 1; min-height: 240px; position: relative; overflow: hidden; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: ew-resize; }
+    footer { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 0 28px; align-items: center;
+        padding: 12px max(24px, 3.4vw) max(12px, env(safe-area-inset-bottom)); }
+    .uhr { font: 800 34px/1 'Rockwell Extra Bold', Rockwell, 'Roboto Slab', Georgia, serif; font-variant-numeric: tabular-nums; min-width: 4.1em; }
+    .satz { margin: 0; min-width: 21em; }
+    .regler { grid-column: 2; grid-row: 1; }
+    .satz { grid-column: 3; grid-row: 1; }
+    button { font: inherit; color: inherit; background: none; border: 2px solid currentColor; border-radius: 0; min-height: 46px; padding: 0 16px; cursor: pointer; }
+    button:disabled { visibility: hidden; }
+    button:hover { background: #f4ecdc; color: #17161b; }
+    button:focus-visible, input:focus-visible { outline: 3px solid #ffcf6b; outline-offset: 3px; }
+    input { -webkit-appearance: none; appearance: none; width: 100%; height: 46px; margin: 0; background: none; cursor: pointer; display: block; }
+    input::-webkit-slider-runnable-track { height: 14px; background: var(--tag, #555); }
+    input::-moz-range-track { height: 14px; background: var(--tag, #555); }
+    input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 38px; margin-top: -12px; background: #f4ecdc; border: 3px solid #17161b; border-radius: 0; }
+    input::-moz-range-thumb { width: 10px; height: 32px; background: #f4ecdc; border: 3px solid #17161b; border-radius: 0; }
+    small { grid-column: 1 / -1; font-size: 13px; color: #b9b1a3; }
+    @media (max-width: 1000px) {
+        footer { grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 18px; }
+        .satz { grid-column: 2; grid-row: 1; min-width: 0; font-size: 16px; }
+        .regler { grid-column: 1 / -1; grid-row: 2; }
+        #jetzt { grid-column: 3; grid-row: 1; }
+        .uhr { font-size: 28px; min-width: 0; }
+    }
+    @media (max-height: 460px) { small { display: none; } footer { padding-block: 4px; } }
+</style>
+</head>
+<body>
+<h1 class="weg" translate="no">DKMN</h1>
+<div class="bild"><canvas id="c" role="img" aria-label="Die Buchstaben D, K, M und N stehen in einer weiten Ebene und werfen ihren Schatten."></canvas></div>
+<footer>
+    <time class="uhr" id="uhr">00:00</time>
+    <div class="regler"><label class="weg" for="tag">Uhrzeit drehen</label><input type="range" id="tag" min="0" max="1439" step="1"></div>
+    <p class="satz" id="satz"></p>
+    <button type="button" id="jetzt" disabled>Jetzt</button>
+    <small></small>
+</footer>
+<script>
+(function () {
+    'use strict';
+    // Buchstabenformen Rockwell Extra Bold, Versalhöhe 679
+    var CAP = 679, FORM = {
+        D: [774, 'M316 163L316 517L341 517Q434 517 461 467Q489 418 489 343Q489 298 477 254Q465 210 434 187Q404 163 326 163ZM316 679L0 679L0 517L53 517L53 163L0 163L0 0L325 0Q437 0 507 14Q578 27 640 70Q702 113 738 186Q755 221 765 261Q774 301 774 345Q774 434 736 506Q699 579 642 617Q586 656 520 667Q454 679 316 679Z'],
+        K: [792, 'M792 679L440 679L440 517L473 517L324 323L497 163L442 163L442 0L776 0L776 163L724 163L585 292L758 517L792 517ZM370 679L1 679L1 517L53 517L53 163L0 163L0 0L370 0L370 163L316 163L316 517L370 517Z'],
+        M: [1021, 'M265 679L1 679L1 517L54 517L54 163L0 163L0 0L410 0L510 262L612 0L1020 0L1020 163L966 163L966 517L1021 517L1021 679L667 679L667 517L721 517L721 137L516 679L414 679L211 142L211 517L265 517Z'],
+        N: [788, 'M279 679L0 679L0 517L60 517L60 163L0 163L0 0L322 0L569 355L569 163L514 163L514 0L788 0L788 163L729 163L729 679L505 679L219 277L219 517L279 517Z']
+    };
+    function flach(d) {                                   // Pfad in Punktlisten, Kurven in 9 Stücke
+        var z = [], p = null, x = 0, y = 0;
+        d.replace(/([MLQZ])([^MLQZ]*)/g, function (_, b, r) {
+            var n = r.trim().split(/\s+/).map(Number);
+            if (b === 'M') { p = []; z.push(p); }
+            if (b === 'M' || b === 'L') { x = n[0]; y = n[1]; p.push([x, y]); }
+            if (b === 'Q') { for (var i = 1; i <= 9; i++) { var t = i / 9, u = 1 - t; p.push([u * u * x + 2 * u * t * n[0] + t * t * n[2], u * u * y + 2 * u * t * n[1] + t * t * n[3]]); } x = n[2]; y = n[3]; }
+        });
+        return z;
+    }
+
+    // --- Sonne und Mond: übliche Näherungsformeln (Meeus), Fehler unter 0,3 Grad ------------------------------------
+    var R = Math.PI / 180, sin = Math.sin, cos = Math.cos, BREITE = 50 * R, LAENGE = 10 * R, E = R * 23.4397;
+    function tage(t) { return t / 864e5 - 0.5 + 2440588 - 2451545; }
+    function horizont(t, l, b) {
+        var ra = Math.atan2(sin(l) * cos(E) - Math.tan(b) * sin(E), cos(l)), de = Math.asin(sin(b) * cos(E) + cos(b) * sin(E) * sin(l));
+        var H = R * (280.16 + 360.9856235 * tage(t)) + LAENGE - ra, h = Math.asin(sin(BREITE) * sin(de) + cos(BREITE) * cos(de) * cos(H));
+        var g = Math.max(h, -0.08); h += 0.0002967 / Math.tan(g + 0.00312536 / (g + 0.08901179));       // Lichtbrechung
+        return { h: h / R, az: Math.atan2(sin(H), cos(H) * sin(BREITE) - Math.tan(de) * cos(BREITE)), ra: ra, de: de };   // Azimut: Süden 0, Westen positiv
+    }
+    function sonne(t) {
+        var M = R * (357.5291 + 0.98560028 * tage(t)), C = R * (1.9148 * sin(M) + 0.02 * sin(2 * M) + 0.0003 * sin(3 * M));
+        return horizont(t, M + C + R * 102.9372 + Math.PI, 0);
+    }
+    function mond(t) {
+        var d = tage(t), L = R * (218.316 + 13.176396 * d), M = R * (134.963 + 13.064993 * d), F = R * (93.272 + 13.22935 * d);
+        var m = horizont(t, L + R * 6.289 * sin(M), R * 5.128 * sin(F)), s = sonne(t);
+        var el = Math.acos(sin(s.de) * sin(m.de) + cos(s.de) * cos(m.de) * cos(s.ra - m.ra));
+        m.hell = (1 - cos(el)) / 2; m.zu = sin(m.ra - s.ra) > 0; return m;
+    }
+
+    // --- Farben aus der Sonnenhöhe ----------------------------------------------------------------------------------
+    var STUFEN = [   // Höhe, Himmel oben, Himmel am Horizont, Sonnenlicht
+        [-18, '#080d20', '#18213f', '#000000'], [-11, '#0f1a3a', '#2f3b66', '#000000'], [-6, '#203463', '#8f6a7c', '#000000'],
+        [-2, '#3d5a8c', '#ee9b74', '#ff6a35'], [2, '#5b7eab', '#f9c08a', '#ff9148'], [7, '#6394c2', '#f3dab4', '#ffc07c'],
+        [17, '#5590c6', '#dfe3dc', '#ffdfb4'], [35, '#4286c6', '#c9dfe8', '#fff0d6'], [64, '#357cc4', '#c0dcee', '#fff8ea']];
+    function hex(s) { return [1, 3, 5].map(function (i) { return parseInt(s.substr(i, 2), 16); }); }
+    STUFEN.forEach(function (s) { for (var i = 1; i < 4; i++) s[i] = hex(s[i]); });
+    function mix(a, b, t) { return a.map(function (v, i) { return v + (b[i] - v) * t; }); }
+    function mal(a, b, k) { return a.map(function (v, i) { return v * b[i] / 255 * (k === undefined ? 1 : k); }); }
+    function plus(a, b) { return a.map(function (v, i) { return v + b[i]; }); }
+    function rgb(a, o) { a = a.map(function (v) { return Math.round(Math.max(0, Math.min(255, v))); }); return o === undefined ? 'rgb(' + a + ')' : 'rgba(' + a + ',' + o + ')'; }
+    function glatt(a, b, x) { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); }
+    function farben(h) {
+        var i = 0; while (i < STUFEN.length - 2 && h > STUFEN[i + 1][0]) i++;
+        var a = STUFEN[i], b = STUFEN[i + 1], t = Math.max(0, Math.min(1, (h - a[0]) / (b[0] - a[0])));
+        return { oben: mix(a[1], b[1], t), rand: mix(a[2], b[2], t), licht: mix(a[3], b[3], t) };
+    }
+
+    // --- Szene ------------------------------------------------------------------------------------------------------
+    var cv = document.getElementById('c'), g = cv.getContext('2d'), s1 = document.createElement('canvas'), s2 = document.createElement('canvas');
+    var W, H, dpr, kam, teile, TIEFE = 0.34;
+    function aufbau() {
+        dpr = Math.min(2, devicePixelRatio || 1);
+        W = cv.clientWidth; H = cv.clientHeight; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+        var turm = W < H * 1.02, zeilen = turm ? ['DK', 'MN'] : ['DKMN'], L = 0.1, breit;
+        function mass(z) { return z.split('').reduce(function (n, c) { return n + FORM[c][0] / CAP; }, 0) + L * (z.length - 1); }
+        breit = mass(zeilen[zeilen.length - 1]);
+        var hoehe = 0, reihen = zeilen.map(function (z) { var k = breit / mass(z); hoehe += k; return [z, k]; });
+        var px = Math.min(W * (turm ? 0.8 : 0.84) / breit, H * (turm ? 0.42 : 0.4) / hoehe), aug = turm ? 0.95 : 0.5;
+        var z0 = turm ? 6 : Math.max(4.4, 0.8 * W / px), hy = turm ? H * 0.5 : H * 0.55;
+        kam = { f: px * z0, hy: hy, aug: aug, z0: z0, cx: W / 2, turm: turm };
+        teile = []; var y = hoehe;
+        reihen.forEach(function (r) {
+            var x = -breit / 2, k = r[1] / CAP; y -= r[1];
+            r[0].split('').forEach(function (c) {
+                teile.push(flach(FORM[c][1]).map(function (ring) { return ring.map(function (p) { return [x + p[0] * k, y + (CAP - p[1]) * k]; }); }));
+                x += FORM[c][0] * k + L * r[1];
+            });
+        });
+        [s1, s2].forEach(function (s) { s.width = cv.width; s.height = cv.height; });
+    }
+    function auf(X, Y, Z) { return [kam.cx + kam.f * X / Z, kam.hy + kam.f * (kam.aug - Y) / Z]; }
+    var NAH = 0.12;
+    function boden(q, pts) {                              // Vieleck auf dem Boden, vor der Kamera gekappt
+        var n = pts.length, erst = true;
+        function P(x, z) { var p = auf(x, 0, z); if (erst) { q.moveTo(p[0], p[1]); erst = false; } else q.lineTo(p[0], p[1]); }
+        for (var i = 0; i < n; i++) {
+            var a = pts[i], b = pts[(i + 1) % n], ia = a[1] >= NAH, ib = b[1] >= NAH;
+            if (ia) P(a[0], a[1]);
+            if (ia !== ib) { var t = (NAH - a[1]) / (b[1] - a[1]); P(a[0] + t * (b[0] - a[0]), NAH); }
+        }
+        if (!erst) q.closePath();
+    }
+    function schatten(q, az, h) {
+        var ta = Math.tan(Math.max(0.7, h) * R), kx = -sin(az) / ta, kz = -cos(az) / ta;
+        function S(p, z) { return [p[0] + p[1] * kx, z + p[1] * kz]; }
+        teile.forEach(function (ringe) {
+            [kam.z0, kam.z0 + TIEFE].forEach(function (z) {
+                q.beginPath(); ringe.forEach(function (r) { boden(q, r.map(function (p) { return S(p, z); })); }); q.fill('evenodd');
+            });
+            ringe.forEach(function (r) {
+                for (var i = 0; i < r.length; i++) {
+                    var a = r[i], b = r[(i + 1) % r.length];
+                    q.beginPath(); boden(q, [S(a, kam.z0), S(b, kam.z0), S(b, kam.z0 + TIEFE), S(a, kam.z0 + TIEFE)]); q.fill();
+                }
+            });
+        });
+    }
+    var STERNE = (function () { var s = 7, r = function () { s = (s * 16807) % 2147483647; return s / 2147483647; }, a = []; for (var i = 0; i < 190; i++) a.push([r(), Math.pow(r(), 0.8), r()]); return a; })();
+
+    var SCHEIBE = []; for (var si = 0; si < 18; si++) SCHEIBE.push([Math.sqrt((si + 0.5) / 18) * cos(si * 2.39996), Math.sqrt((si + 0.5) / 18) * sin(si * 2.39996)]);
+
+    function male(t, fein) {
+        var so = sonne(t), mo = mond(t), F = farben(so.h), nacht = 1 - glatt(-8, 1, so.h);
+        // Umgebungslicht und Hauptlicht
+        var umg = mix(mix(F.oben, F.rand, 0.45), [190, 200, 215], 0.12 * (1 - nacht)), sonnig = glatt(-0.9, 9, so.h) * 0.75 + glatt(-0.9, 1.2, so.h) * 0.25;
+        var licht = so.h > -0.9 ? { az: so.az, h: so.h, c: F.licht, k: sonnig } :
+            mo.h > 0 ? { az: mo.az, h: mo.h, c: [150, 172, 224], k: 0.62 * glatt(0, 12, mo.h) * glatt(-3, -9, so.h) * Math.pow(mo.hell, 0.6) } : null;
+        var tief = glatt(-4, -13, so.h), mondhell = licht && licht.k && so.h < -4 ? licht.k : 0;
+        umg = plus(umg, [8, 12, 24].map(function (x) { return x * tief; }));
+        var stein = plus(umg, [58, 72, 112].map(function (x) { return x * tief * (0.7 + mondhell); }));       // nachts heben sich die Buchstaben hell ab
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        // Himmel
+        var v = g.createLinearGradient(0, 0, 0, kam.hy); v.addColorStop(0, rgb(F.oben)); v.addColorStop(0.55, rgb(mix(F.oben, F.rand, 0.42))); v.addColorStop(1, rgb(F.rand));
+        g.fillStyle = v; g.fillRect(0, 0, W, kam.hy + 1);
+        function richtung(o) { var x = sin(o.az) * cos(o.h * R), z = cos(o.az) * cos(o.h * R); return z < 0.15 ? null : [kam.cx + kam.f * x / z, kam.hy - kam.f * sin(o.h * R) / z]; }
+        var sp = richtung(so);
+        if (so.h < -5) {
+            g.fillStyle = '#fff';
+            STERNE.forEach(function (s) { g.globalAlpha = glatt(-5, -13, so.h) * (0.25 + 0.7 * s[2]) * (1 - 0.7 * s[1]); var r = 0.5 + s[2] * s[2] * 0.9; g.beginPath(); g.arc(s[0] * W, s[1] * kam.hy * 0.96, r, 0, 7); g.fill(); });
+            g.globalAlpha = 1;
+        }
+        var rs = Math.max(13, Math.min(W, H) * 0.028);
+        if (sp && so.h > -9) {                            // Schein um die Sonne, tief stehend breit und warm
+            var hof = Math.max(W, H) * (0.55 - 0.25 * glatt(0, 25, so.h)), q = g.createRadialGradient(sp[0], sp[1], 0, sp[0], sp[1], hof), st = 0.75 * glatt(-9, 0, so.h);
+            var warm = mix(F.licht, [255, 240, 205], glatt(-1, 8, so.h) * 0.5);
+            q.addColorStop(0, rgb(warm, st)); q.addColorStop(0.25, rgb(warm, st * 0.38)); q.addColorStop(1, rgb(warm, 0));
+            g.fillStyle = q; g.fillRect(0, 0, W, kam.hy + 1);
+            g.save(); g.beginPath(); g.rect(0, 0, W, kam.hy); g.clip();
+            g.fillStyle = rgb(mix(F.licht, [255, 252, 240], 0.72)); g.beginPath(); g.arc(sp[0], sp[1], rs, 0, 7); g.fill(); g.restore();
+        }
+        var mp = mo.h > -1 && richtung(mo);
+        if (mp && so.h < 12) {
+            g.save(); g.beginPath(); g.rect(0, 0, W, kam.hy); g.clip(); g.globalAlpha = 0.3 + 0.7 * nacht;
+            if (nacht > 0.5) { var mh = g.createRadialGradient(mp[0], mp[1], 0, mp[0], mp[1], rs * 9); mh.addColorStop(0, 'rgba(190,205,240,' + 0.34 * mo.hell + ')'); mh.addColorStop(1, 'rgba(190,205,240,0)'); g.fillStyle = mh; g.fillRect(0, 0, W, kam.hy); }
+            g.translate(mp[0], mp[1]); g.rotate((mo.zu ? 1 : -1) * 0.35); if (!mo.zu) g.scale(-1, 1);
+            g.fillStyle = rgb(mix(F.oben, [120, 130, 160], 0.22)); g.beginPath(); g.arc(0, 0, rs, 0, 7); g.fill();
+            g.fillStyle = '#f3efe2'; g.beginPath(); g.arc(0, 0, rs, -Math.PI / 2, Math.PI / 2);
+            var kk = 1 - 2 * mo.hell; g.ellipse(0, 0, rs * Math.abs(kk), rs, 0, Math.PI / 2, -Math.PI / 2, kk > 0); g.fill(); g.restore();
+        }
+
+        // Boden: Eigenfarbe mal Licht
+        var ERDE = [214, 193, 150], schau = umg.map(function (x) { return x * 0.62; }), kraft = licht ? licht.k * (0.55 + 0.45 * glatt(0, 40, licht.h)) : 0;
+        var hell = licht ? plus(schau, licht.c.map(function (x) { return x * 0.62 * kraft; })) : schau;
+        function bodenfarbe(l) { return [mix(mal(ERDE, l), F.rand, 0.62), mix(mal(ERDE, l), F.rand, 0.14), mal(ERDE, l, 0.94)]; }
+        function verlauf(l) { var b = bodenfarbe(l), q = g.createLinearGradient(0, kam.hy, 0, H); q.addColorStop(0, rgb(b[0])); q.addColorStop(0.22, rgb(b[1])); q.addColorStop(1, rgb(b[2])); return q; }
+        g.fillStyle = verlauf(hell); g.fillRect(0, kam.hy, W, H - kam.hy);
+
+        // Schatten: mehrere Punkte der Lichtscheibe ergeben den weichen Rand
+        if (licht && licht.k > 0.01 && licht.h > 0) {
+            var a = s1.getContext('2d'), b = s2.getContext('2d'), P = fein ? SCHEIBE : [[0, 0], [0.8, 0.4], [-0.8, -0.4]];
+            b.setTransform(1, 0, 0, 1, 0, 0); b.globalCompositeOperation = 'source-over'; b.clearRect(0, 0, s2.width, s2.height); b.globalCompositeOperation = 'lighter'; b.globalAlpha = 1 / P.length;
+            P.forEach(function (o) {
+                a.setTransform(1, 0, 0, 1, 0, 0); a.clearRect(0, 0, s1.width, s1.height); a.setTransform(dpr, 0, 0, dpr, 0, 0); a.fillStyle = '#000';
+                schatten(a, licht.az + o[0] * 0.34 * R, licht.h + o[1] * Math.min(0.3, licht.h * 0.18)); b.drawImage(s1, 0, 0);
+            });
+            b.globalAlpha = 1; b.globalCompositeOperation = 'source-in'; b.setTransform(dpr, 0, 0, dpr, 0, 0);
+            b.fillStyle = verlauf(schau.map(function (x) { return x * 0.86; })); b.fillRect(0, 0, W, H);
+            g.save(); g.beginPath(); g.rect(0, kam.hy, W, H); g.clip(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(s2, 0, 0); g.restore();
+        }
+
+        // Buchstaben: erst die Wangen (fern nach nah), dann die Stirnseiten
+        var STEIN = [246, 240, 228], lx = 0, ly = 1, lz = 0;
+        if (licht) { lx = sin(licht.az) * cos(licht.h * R); ly = sin(licht.h * R); lz = cos(licht.az) * cos(licht.h * R); }
+        function flaeche(nx, ny, nz) {
+            var d = licht ? Math.max(0, nx * lx + ny * ly + nz * lz) : 0, um = 0.58 + 0.16 * ny - 0.03 * nz;
+            var c = stein.map(function (x) { return x * um; });
+            if (licht) c = plus(c, licht.c.map(function (x) { return x * licht.k * 0.95 * Math.pow(d, 0.7); }));
+            return mal(STEIN, c);
+        }
+        var wangen = [], z0 = kam.z0, z1 = z0 + TIEFE;
+        teile.forEach(function (ringe) {
+            ringe.forEach(function (r) {
+                for (var i = 0; i < r.length; i++) {
+                    var a = r[i], b = r[(i + 1) % r.length], ex = b[0] - a[0], ey = b[1] - a[1], l = Math.hypot(ex, ey); if (l < 1e-6) continue;
+                    var nx = -ey / l, ny = ex / l;         // Außenseite (Ringe laufen im Uhrzeigersinn, y nach oben)
+                    if (nx * (0 - a[0]) + ny * (kam.aug - a[1]) <= 0) continue;
+                    wangen.push([Math.hypot((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - kam.aug), a, b, flaeche(nx, ny, 0)]);
+                }
+            });
+        });
+        wangen.sort(function (a, b) { return b[0] - a[0]; });
+        wangen.forEach(function (w) {
+            var p = [auf(w[1][0], w[1][1], z0), auf(w[2][0], w[2][1], z0), auf(w[2][0], w[2][1], z1), auf(w[1][0], w[1][1], z1)];
+            g.beginPath(); p.forEach(function (q, i) { g[i ? 'lineTo' : 'moveTo'](q[0], q[1]); }); g.closePath();
+            g.fillStyle = g.strokeStyle = rgb(w[3]); g.lineWidth = 0.6; g.fill(); g.stroke();
+        });
+        g.beginPath();
+        teile.forEach(function (ringe) { ringe.forEach(function (r) { r.forEach(function (p, i) { var q = auf(p[0], p[1], z0); g[i ? 'lineTo' : 'moveTo'](q[0], q[1]); }); g.closePath(); }); });
+        g.fillStyle = rgb(flaeche(0, 0, -1)); g.fill('evenodd');
+
+        document.querySelector('meta[name=theme-color]').content = '#' + F.oben.map(function (x) { return ('0' + Math.round(x).toString(16)).slice(-2); }).join('');
+        return { so: so, mo: mo };
+    }
+
+    // --- Uhr, Leiste, Text ------------------------------------------------------------------------------------------
+    var tag = document.getElementById('tag'), uhr = document.getElementById('uhr'), satz = document.getElementById('satz'), jetzt = document.getElementById('jetzt');
+    var fest = null, null0 = 0, schalter = location.search, dat = (schalter.match(/datum=([\d-]+)/) || [])[1], ruhig = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var fmt = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    function minuten(t) { var p = fmt.format(t).split(':'); return +p[0] * 60 + +p[1]; }
+    function nun() { return dat ? Date.parse(dat + 'T11:00:00Z') : Date.now(); }
+    function text(m) { return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + m % 60).slice(-2); }
+    function mitternacht() {
+        var t = nun(), n = Math.floor(t / 6e4) * 6e4 - minuten(t) * 6e4; if (n === null0) return; null0 = n;
+        var st = [];                                       // die Leiste zeigt die Himmelsfarben dieses Tages
+        for (var i = 0; i <= 48; i++) { var F = farben(sonne(n + i * 18e5).h); st.push(rgb(mix(F.oben, F.rand, 0.62)) + ' ' + (i / 48 * 100).toFixed(1) + '%'); }
+        tag.style.setProperty('--tag', 'linear-gradient(90deg,' + st.join(',') + ')');
+    }
+    function grad(h) { return Math.round(h) + '\u00a0Grad'; }
+    function zeige(fein) {
+        mitternacht();
+        var m = fest === null ? minuten(nun()) : fest, t = null0 + m * 6e4, d = male(t, fein !== false);
+        uhr.textContent = text(m); uhr.dateTime = text(m); tag.value = m; tag.setAttribute('aria-valuetext', text(m) + ' Uhr');
+        satz.textContent = d.so.h > -0.3 ? 'Die Sonne steht ' + grad(Math.max(0, d.so.h)) + ' hoch.' : d.so.h > -9 ? (d.so.az > 0 ? 'Die Sonne ist untergegangen.' : 'Die Sonne geht bald auf.') :
+            d.mo.h > 0.5 ? 'Der Mond steht ' + grad(d.mo.h) + ' hoch.' : 'Nacht, der Mond ist nicht zu sehen.';
+        jetzt.disabled = fest === null;
+    }
+    var warte = 0, nach = 0;
+    tag.addEventListener('input', function () {
+        fest = +tag.value; clearTimeout(nach);
+        if (!warte) warte = requestAnimationFrame(function () { warte = 0; zeige(false); });
+        nach = setTimeout(function () { zeige(true); }, 180);
+    });
+    var griff = null;                                      // auch das Bild selbst lässt sich seitlich drehen
+    cv.addEventListener('pointerdown', function (e) { griff = [e.clientX, +tag.value]; cv.setPointerCapture(e.pointerId); });
+    cv.addEventListener('pointermove', function (e) {
+        if (!griff || Math.abs(e.clientX - griff[0]) < 4) return;
+        tag.value = Math.max(0, Math.min(1439, griff[1] + Math.round((e.clientX - griff[0]) / W * 600))); tag.dispatchEvent(new Event('input'));
+    });
+    ['pointerup', 'pointercancel'].forEach(function (n) { cv.addEventListener(n, function () { griff = null; }); });
+    jetzt.addEventListener('click', function () {          // auf kurzem Weg zurückdrehen
+        var ziel = minuten(nun()), von = fest, t0 = performance.now();
+        tag.focus({ focusVisible: false });
+        if (ruhig || von === null) { fest = null; zeige(); return; }
+        (function f(ts) {
+            var k = Math.min(1, Math.max(0, (ts - t0) / 900)), e = k * k * (3 - 2 * k);
+            if (k >= 1) { fest = null; zeige(); return; }
+            fest = Math.round(von + (ziel - von) * e); zeige(false); requestAnimationFrame(f);
+        })(t0);
+    });
+    setInterval(function () { if (fest === null && !document.hidden) zeige(); }, 20000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden && fest === null) zeige(); });
+    addEventListener('resize', function () { aufbau(); zeige(); });
+    var z = schalter.match(/zeit=(\d+)(?::|%3A)(\d+)/); if (z) fest = +z[1] * 60 + +z[2];
+    aufbau(); zeige();
+})();
+</script>
+</body>
+</html>

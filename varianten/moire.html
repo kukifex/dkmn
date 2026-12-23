@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<!--
+    81 Moire
+    Idee:    Zwei gleiche Druckbogen mit feinen parallelen Linien liegen uebereinander. Nur wo sie sich ueberlagern, steht DKMN;
+             ein Bruchteil eines Grades Drehung laesst grosse Wellen durch das ganze Blatt laufen.
+    Technik: WebGL2, ein einziger Fragment-Shader. Beide Lagen werden je Pixel als Intervalle gerechnet und ueber die Pixelflaeche
+             exakt integriert (Vereinigung zweier Linienraster), deshalb kein Moire mit dem Pixelraster. Der obere Bogen ist ein
+             traeges, leicht biegsames Blatt (sieben gedaempfte Bewegungsformen). Buchstaben selbst gezeichnet, keine Schrift, keine Bibliothek.
+    Schalter: ?ruhe = Ruhebild, ?moment=1..4 = eingefrorene Augenblicke.
+-->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#fafaf7">
+<title>DKMN</title>
+<style>
+    :root { --grund: #fafaf7; --schrift: #0f1730; --fokus: #0f1730; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--grund); }
+    body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+    h1 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #bild { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; cursor: crosshair; }
+    #bild:focus-visible { box-shadow: inset 0 0 0 2px var(--fokus); }
+    .ersatz { position: absolute; inset: 0; margin: auto; width: 74%; height: 74%; display: none; }
+    .kein-gl .ersatz { display: block; }
+    .kein-gl #bild { visibility: hidden; }
+    .fuss { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; pointer-events: none;
+        padding: 0 calc(22px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(22px + env(safe-area-inset-left));
+        font: 400 12px/1.4 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; letter-spacing: .02em; color: var(--schrift); }
+    .fuss a { color: inherit; text-decoration: none; pointer-events: auto; padding: 10px 14px 10px 0; margin: -10px 0; }
+    .fuss a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .fuss a:focus-visible { outline: 2px solid var(--fokus); outline-offset: 2px; }
+    .fuss { padding: 0 32px calc(17px + env(safe-area-inset-bottom)); }
+    @media (max-width: 700px) { .fuss { padding: 0 18px calc(15px + env(safe-area-inset-bottom)); } }
+</style>
+</head>
+<body>
+<h1>DKMN</h1>
+<canvas id="bild" role="img" aria-label="DKMN, sichtbar nur in der Überlagerung zweier Linienraster" tabindex="0"></canvas>
+<svg class="ersatz" aria-hidden="true"></svg>
+<div class="fuss"><span></span></div>
+<script>
+(function () {
+    'use strict';
+    // ---------- Gemeinsames: Schalter, eigene Buchstaben, Hilfen ----------
+    const ARG = new URLSearchParams(location.search);
+    const RUHE = ARG.has('ruhe'), MOMENT = parseInt(ARG.get('moment') || '0', 10) || 0, STARR = RUHE || MOMENT > 0;
+    const wenigBewegung = matchMedia('(prefers-reduced-motion: reduce)');
+    const klemme = (x, a, b) => x < a ? a : x > b ? b : x;
+    const weich = (a, b, x) => { x = klemme((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+
+    // Vier selbst gezeichnete Versalien einer kraeftigen Grotesk. Versalhoehe 1, y nach oben, Punkte im Umlauf.
+    function bogen(a, b, c, d, n) {
+        const r = [];
+        for (let i = 1; i <= n; i++) {
+            const t = i / n, s = 1 - t, p = s * s * s, q = 3 * s * s * t, u = 3 * s * t * t, v = t * t * t;
+            r.push([p * a[0] + q * b[0] + u * c[0] + v * d[0], p * a[1] + q * b[1] + u * c[1] + v * d[1]]);
+        }
+        return r;
+    }
+    const GLYPHEN = {
+        D: { w: .765, k: [
+            [[0, 0], [0, 1], [.335, 1], ...bogen([.335, 1], [.595, 1], [.765, .81], [.765, .5], 26), ...bogen([.765, .5], [.765, .19], [.595, 0], [.335, 0], 26)],
+            [[.205, .172], [.32, .172], ...bogen([.32, .172], [.468, .172], [.552, .292], [.552, .5], 22), ...bogen([.552, .5], [.552, .708], [.468, .828], [.32, .828], 22), [.205, .828]] ] },
+        K: { w: .79, k: [[[0, 0], [0, 1], [.205, 1], [.205, .6], [.505, 1], [.755, 1], [.43, .5667], [.79, 0], [.54, 0], [.2947, .3863], [.205, .2667], [.205, 0]]] },
+        M: { w: .93, k: [[[0, 0], [0, 1], [.287, 1], [.465, .285], [.643, 1], [.93, 1], [.93, 0], [.735, 0], [.735, .705], [.556, 0], [.374, 0], [.195, .705], [.195, 0]]] },
+        N: { w: .76, k: [[[0, 0], [0, 1], [.235, 1], [.56, .36], [.56, 1], [.76, 1], [.76, 0], [.525, 0], [.2, .64], [.2, 0]]] }
+    };
+    // Setzt DKMN in einer Zeile oder als DK / MN (auf gleiche Breite gebracht). Ursprung = Mitte des Satzes.
+    function setze(zweizeilig, luft) {
+        const zeilen = zweizeilig ? [['D', 'K', 1.07, .166], ['M', 'N', 1, .135]] : [['D', 'K', 'M', 'N']];
+        const aus = { konturen: [], b: 0, h: 0, buchstaben: [] };
+        const lege = (g, x, y, f) => {
+            const nr = aus.buchstaben.length;
+            aus.buchstaben.push({ g, x, y, b: GLYPHEN[g].w * f });
+            GLYPHEN[g].k.forEach((k, i) => aus.konturen.push({ nr, loch: i > 0, p: k.map(q => [x + q[0] * f, y + q[1]]) }));
+        };
+        if (zweizeilig) {
+            aus.h = 2 + luft;
+            zeilen.forEach((z, i) => {
+                const y = i ? 0 : 1 + luft, b1 = GLYPHEN[z[0]].w * z[2];
+                lege(z[0], 0, y, z[2]); lege(z[1], b1 + z[3], y, z[2]);
+                aus.b = Math.max(aus.b, b1 + z[3] + GLYPHEN[z[1]].w * z[2]);
+            });
+        } else {
+            const ab = [.1, .078, .14, 0]; let x = 0;
+            zeilen[0].forEach((g, i) => { lege(g, x, 0, 1); x += GLYPHEN[g].w + ab[i]; });
+            aus.b = x; aus.h = 1;
+        }
+        const mx = aus.b / 2, my = aus.h / 2;
+        aus.konturen.forEach(k => k.p.forEach(q => { q[0] -= mx; q[1] -= my; }));
+        aus.buchstaben.forEach(b => { b.x -= mx; b.y -= my; });
+        return aus;
+    }
+    // Vorzeichenbehafteter Abstand zum Satz (innen negativ), in Versalhoehen
+    function abstand(konturen, x, y) {
+        let d = 1e9, innen = false;
+        for (const k of konturen) {
+            const p = k.p;
+            for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+                const ax = p[j][0], ay = p[j][1], bx = p[i][0], by = p[i][1], ex = bx - ax, ey = by - ay, wx = x - ax, wy = y - ay;
+                let t = (wx * ex + wy * ey) / (ex * ex + ey * ey + 1e-12); t = t < 0 ? 0 : t > 1 ? 1 : t;
+                const qx = wx - ex * t, qy = wy - ey * t, e = qx * qx + qy * qy;
+                if (e < d) d = e;
+                if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) innen = !innen;
+            }
+        }
+        return innen ? -Math.sqrt(d) : Math.sqrt(d);
+    }
+    function ersatzbild(farbe) {
+        const s = setze(innerWidth < innerHeight * .95, .2), r = v => (v * 100).toFixed(1);
+        const weg = s.konturen.map(k => 'M' + k.p.map(q => r(q[0]) + ' ' + r(-q[1])).join('L') + 'Z').join('');
+        document.querySelector('.ersatz').innerHTML = '<path fill="' + farbe + '" fill-rule="evenodd" d="' + weg + '"/>';
+        document.querySelector('.ersatz').setAttribute('viewBox', [r(-s.b / 2), r(-s.h / 2), r(s.b), r(s.h)].join(' '));
+        document.documentElement.classList.add('kein-gl');
+    }
+    function programm(gl, vs, fs) {
+        const p = gl.createProgram();
+        [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].forEach(([t, q]) => {
+            const s = gl.createShader(t); gl.shaderSource(s, '#version 300 es\n' + q); gl.compileShader(s);
+            if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
+            gl.attachShader(p, s);
+        });
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+        const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+        for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); u[a] = gl.getUniformLocation(p, a); }
+        return { p, u };
+    }
+
+    // ---------- Zeichnen ----------
+    const VS = `in vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }`;
+    const FS = `precision highp float;
+    uniform sampler2D uMaske;      // Buchstaben in Geraeteaufloesung
+    uniform vec2 uGr;              // Geraetepixel
+    uniform float uP;              // Linienabstand in Geraetepixeln
+    uniform float uD;              // Linienanteil 0..1
+    uniform float uM;              // halbe kurze Seite in Geraetepixeln (Bezug der Biegeformen)
+    uniform vec4 uA;               // Verschiebung quer (Perioden), laengs (Pixel), Drehung, Dehnung
+    uniform vec3 uB;               // Biegung: y*y, x*y, x*x  (Perioden)
+    uniform vec4 uR;               // Druckflaeche: halbe Breite, halbe Hoehe, Mitte y, -
+    uniform vec4 uF[5];            // Druckstellen: x, y, Radius, Tiefe (Perioden)
+    out vec4 aus;
+    float kante(float x, float f) { return smoothstep(-f, f, x); }
+    // Anteil Farbe in einem Pixel: Vereinigung der Linien beider Lagen (s = Lage 1, d = Versatz der Lage 2 in Perioden)
+    float farbe(float s, float d, float f) {
+        s -= floor(s + .5); d -= floor(d + .5);
+        float w = uD * .5, c = 0.;
+        for (int i = -2; i <= 2; i++) {
+            float x = s - float(i);
+            c += kante(x + w, f) - kante(x - w, f);                             // Lage 1
+            float z = x - d;
+            c += kante(z + w, f) - kante(z - w, f);                             // Lage 2
+            float lo = max(-w, d - w), hi = min(w, d + w);                      // gemeinsamer Teil
+            if (hi > lo) c -= kante(x - lo, f) - kante(x - hi, f);
+        }
+        return clamp(c, 0., 1.);
+    }
+    float eine(float s, float f) {
+        s -= floor(s + .5); float w = uD * .5, c = 0.;
+        for (int i = -1; i <= 1; i++) { float x = s - float(i); c += kante(x + w, f) - kante(x - w, f); }
+        return c;
+    }
+    float flaeche(vec2 p) { vec2 e = clamp(uR.xy - abs(p - vec2(0., uR.z)) + .5, 0., 1.); return e.x * e.y; }
+    void main() {
+        vec2 p = gl_FragCoord.xy - .5 * uGr, q = p / uM;
+        // oberer Bogen: gedreht, verschoben, leicht gebogen
+        float si = sin(uA.z), co = cos(uA.z);
+        vec2 r = vec2(co * p.x + si * p.y, co * p.y - si * p.x);
+        float v = uA.x + uB.x * q.y * q.y + uB.y * q.x * q.y + uB.z * q.x * q.x + uA.w * q.x;
+        for (int i = 0; i < 5; i++) {
+            vec2 e = (gl_FragCoord.xy - uF[i].xy) / uF[i].z;
+            v += uF[i].w * exp(-dot(e, e));
+        }
+        float s1 = p.x / uP, s2 = r.x / uP + v;
+        float dv = (r.x - p.x) / uP + v;
+        // beide Bogen tragen dieselben Buchstaben, je eine Viertelperiode nach aussen versetzt gedruckt
+        vec2 uv = gl_FragCoord.xy / uGr;
+        float m1 = texture(uMaske, uv).r;
+        float m2 = texture(uMaske, uv + vec2(dv * uP, uA.y) / uGr).r;
+        float f = .8 / uP;
+        float c = 0., r1 = flaeche(p), r2 = flaeche(vec2(p.x + dv * uP, r.y + uA.y));
+        if (m1 < .999 && m2 < .999) c += (1. - m1) * (1. - m2) * farbe(s1, -dv, f);
+        if (m1 > .001 && m2 < .999) c += m1 * (1. - m2) * farbe(s1 + .25, -dv + .25, f);
+        if (m1 < .999 && m2 > .001) c += (1. - m1) * m2 * farbe(s1, -dv + .25, f);
+        if (m1 > .001 && m2 > .001) c += m1 * m2 * farbe(s1 + .25, -dv + .5, f);
+        if (r1 * r2 < .999)                                                     // Rand: nur eine der beiden Lagen druckt
+            c = r1 * r2 * c + r1 * (1. - r2) * eine(s1 + .25 * m1, f) + (1. - r1) * r2 * eine(s1 + dv - .25 * m2, f);
+        vec3 papier = vec3(.955, .955, .93), tinte = vec3(.0052, .0085, .030);  // linear
+        vec3 l = mix(papier, tinte, c);
+        aus = vec4(mix(1.055 * pow(l, vec3(1. / 2.4)) - .055, 12.92 * l, step(l, vec3(.0031308))), 1.);
+    }`;
+
+    const bild = document.getElementById('bild');
+    let gl, pr, maske, W = 0, H = 0, dpr = 1, stufe = 0, P = 8, M = 400, satz, em = 100, flaeche = [1, 1, 0];
+    const STUFEN = [1, .8, .66, .5];
+
+    function glAufbau() {
+        gl = bild.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power', preserveDrawingBuffer: STARR });
+        if (!gl) throw new Error('kein WebGL2');
+        pr = programm(gl, VS, FS);
+        const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+        const v = gl.createVertexArray(); gl.bindVertexArray(v);
+        const a = gl.getAttribLocation(pr.p, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+        maske = gl.createTexture();
+        W = 0; groesse();
+    }
+
+    function groesse() {
+        const cw = bild.clientWidth || innerWidth, ch = bild.clientHeight || innerHeight;
+        // Schaerfe zaehlt hier mehr als alles andere: volle Geraeteaufloesung, erst bei Zeitnot weniger
+        dpr = Math.max(1, Math.min(devicePixelRatio || 1, 2) * STUFEN[stufe]);
+        const w = Math.round(cw * dpr), h = Math.round(ch * dpr);
+        if (w === W && h === H) return;
+        W = bild.width = w; H = bild.height = h; gl.viewport(0, 0, W, H);
+        const hoch = cw < ch * .95;
+        satz = setze(hoch, .17);
+        em = Math.min(W * (hoch ? .76 : .78) / satz.b, H * (hoch ? .70 : .62) / satz.h);
+        const css = klemme(em / dpr * .0195, 4.6, 9);                       // Linienabstand waechst mit der Schrift
+        P = Math.max(6, Math.round(css * dpr / 2) * 2);                     // gerade Zahl ganzer Geraetepixel: in Ruhe pixelgenau
+        em = Math.round(em * .205 / P) * P / .205;                          // Stammbreite = ganze Zahl Linien
+        M = Math.min(W, H) / 2;
+        const rand = (cw < 700 ? 16 : 30) * dpr, unten = (cw < 700 ? 46 : 52) * dpr;
+        flaeche = [Math.floor((W / 2 - rand) / P) * P + P / 4, (H - rand - unten) / 2, (unten - rand) / 2];
+        // Maske: Buchstaben einmal in Geraeteaufloesung
+        const c = document.createElement('canvas'); c.width = W; c.height = H;
+        const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, W, H); x.fillStyle = '#fff';
+        x.beginPath();
+        const oy = -Math.round(flaeche[2]);
+        satz.konturen.forEach(k => {
+            k.p.forEach((q, i) => {
+                const px = W / 2 + q[0] * em, py = H / 2 - q[1] * em + oy;
+                i ? x.lineTo(px, py) : x.moveTo(px, py);
+            }); x.closePath();
+        });
+        x.fill('evenodd');
+        gl.bindTexture(gl.TEXTURE_2D, maske);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, c);
+        [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]
+            .forEach(e => gl.texParameteri(gl.TEXTURE_2D, e[0], e[1]));
+    }
+
+    // ---------- Der obere Bogen: traege Masse, ueberkritisch gedaempft ----------
+    // Reihenfolge: quer (Perioden), laengs (em), Drehung (Bogenmass), Dehnung, Biegung yy, xy, xx (Perioden)
+    //                quer  laengs drehung dehnung yy    xy    xx
+    const lage = { x: [0, 0, 0, 0, 0, 0, 0], v: [0, 0, 0, 0, 0, 0, 0], z: [0, 0, 0, 0, 0, 0, 0] };
+    const FREQ = [1.5, 1.6, 1.15, 1.3, .95, .8, .88];                       // Eigenfrequenzen: jede Form hat ihre eigene Zeit
+    const DAEMPF = [.92, 1, .86, 1, .78, .74, .76];
+    const finger = [];                                                      // {id, x, y, vx, vy, t(iefe), zt(Zieltiefe)}
+    let zeiger = null, taste = { x: 0, y: 0, an: false }, zuletzt = -1e9, zeit = 0;
+
+    function schritt(dt) {
+        zeit += dt;
+        const ruhig = wenigBewegung.matches, z = lage.z;
+        const hier = zeiger || (taste.an ? taste : null);
+        if (hier) {
+            const nx = klemme(hier.x, -1.2, 1.2), ny = klemme(hier.y, -1.2, 1.2), g = ruhig ? .35 : 1;
+            z[0] = nx * 1.1 * g; z[1] = ny * .05 * g; z[2] = nx * .0165 * g; z[3] = -ny * .42 * g;
+            z[4] = ny * .75 * g; z[5] = nx * ny * .9 * g; z[6] = -nx * .35 * g;
+        } else for (let i = 0; i < 7; i++) z[i] = 0;
+        // Atem des Papiers, unregelmaessig und sehr klein
+        if (!ruhig && !STARR) {
+            const a = .055, t = zeit;
+            z[0] += a * (Math.sin(t * .23) + .6 * Math.sin(t * .131 + 2));
+            z[2] += .00042 * (Math.sin(t * .17 + 1) + .7 * Math.sin(t * .073));
+            z[4] += .07 * Math.sin(t * .113 + 3);
+        }
+        const n = Math.max(1, Math.ceil(dt / .008)), h = dt / n;
+        for (let k = 0; k < n; k++) {
+            for (let i = 0; i < 7; i++) {
+                const w = FREQ[i] * 2;
+                lage.v[i] += (w * w * (z[i] - lage.x[i]) - 2 * DAEMPF[i] * w * lage.v[i]) * h;
+                lage.x[i] += lage.v[i] * h;
+            }
+            for (const f of finger) {
+                const w = f.zt > f.t ? 5.5 : 2.2;
+                f.vt += (w * w * (f.zt - f.t) - 2 * w * f.vt) * h; f.t += f.vt * h;
+                f.x += (f.zx - f.x) * (1 - Math.exp(-h * 9)); f.y += (f.zy - f.y) * (1 - Math.exp(-h * 9));
+            }
+        }
+        for (let i = finger.length - 1; i >= 0; i--) if (!finger[i].an && finger[i].t < .004) finger.splice(i, 1);
+    }
+    // grosse Geste: der Bogen wird einmal kraeftig gedreht losgelassen
+    function geste() {
+        const s = wenigBewegung.matches ? .2 : 1, r = lage.x[2] > 0 ? -1 : 1;
+        lage.v[2] += r * .155 * s; lage.v[0] += r * 5.2 * s; lage.v[4] += 5.6 * s; lage.v[5] += -r * 5 * s; lage.v[6] += 3.4 * s; lage.v[1] += .22 * s;
+        zuletzt = zeit; wecke();
+    }
+
+    const fPuffer = new Float32Array(20);
+    function male() {
+        const u = pr.u, x = lage.x;
+        gl.useProgram(pr.p);
+        gl.uniform2f(u.uGr, W, H); gl.uniform1f(u.uP, P); gl.uniform1f(u.uD, .5); gl.uniform1f(u.uM, M); gl.uniform4f(u.uR, flaeche[0], flaeche[1], flaeche[2], 0);
+        gl.uniform4f(u.uA, x[0], x[1] * em, x[2], x[3]); gl.uniform3f(u.uB, x[4], x[5], x[6]);
+        fPuffer.fill(0);
+        for (let i = 0; i < 5; i++) {
+            const f = finger[i]; fPuffer[i * 4 + 2] = 1;
+            if (f) { fPuffer[i * 4] = f.x * W; fPuffer[i * 4 + 1] = (1 - f.y) * H; fPuffer[i * 4 + 2] = em * f.r; fPuffer[i * 4 + 3] = f.t; }
+        }
+        gl.uniform4fv(u.uF, fPuffer);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // ---------- Ablauf ----------
+    let laeuft = 0, vorher = 0, mittel = 16, zaehler = 0, haelfte = false;
+    function wecke() { if (!laeuft && !document.hidden && !STARR) { vorher = 0; laeuft = requestAnimationFrame(bildschritt); } }
+    function bewegt() {
+        let e = finger.length ? 1 : 0;
+        for (let i = 0; i < 7; i++) e += Math.abs(lage.v[i]) * (i === 2 ? 60 : 1);
+        return e > .06 || !!zeiger || taste.an;
+    }
+    function bildschritt(t) {
+        laeuft = 0; if (document.hidden || gl.isContextLost()) return;
+        const dt = vorher ? t - vorher : 16; vorher = t;
+        const aktiv = bewegt();
+        // Qualitaet nur unter Bewegung messen und stufenweise senken
+        if (dt < 200) { mittel += (dt - mittel) * .06; if (++zaehler > 70 && mittel > 23 && stufe < STUFEN.length - 1 && dpr > 1) { stufe++; zaehler = 0; mittel = 16; W = 0; } }
+        groesse();
+        schritt(Math.min(dt, 60) / 1000);
+        haelfte = !haelfte;
+        if (aktiv || haelfte) male();                                       // in Ruhe genuegt das halbe Tempo
+        if (wenigBewegung.matches && !aktiv) return;                        // steht: ganz schlafen
+        laeuft = requestAnimationFrame(bildschritt);
+    }
+
+    const ort = e => { const r = bild.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+    const zuZeiger = (x, y) => ({ x: (x - .5) * 2, y: (.5 - y) * 2 });
+    function fingerFuer(id, x, y) {
+        let f = finger.find(q => q.id === id && q.an);
+        if (!f) { if (finger.length >= 5) finger.shift(); f = { id, x, y, zx: x, zy: y, t: 0, vt: 0, zt: 0, r: .62, an: true }; finger.push(f); }
+        f.zx = x; f.zy = y; return f;
+    }
+    bild.addEventListener('pointerdown', e => {
+        const [x, y] = ort(e); try { bild.setPointerCapture(e.pointerId); } catch (_) { }
+        fingerFuer(e.pointerId, x, y).zt = wenigBewegung.matches ? .8 : 2.2; zeiger = zuZeiger(x, y); taste.an = false; wecke();
+    });
+    bild.addEventListener('pointermove', e => {
+        const [x, y] = ort(e); zeiger = zuZeiger(x, y); taste.an = false;
+        const f = fingerFuer(e.pointerId, x, y); if (e.pointerType === 'mouse' && !e.buttons) f.zt = .5;
+        zuletzt = zeit; wecke();
+    });
+    const los = e => {
+        const f = finger.find(q => q.id === e.pointerId && q.an);
+        if (f) { if (e.type === 'pointerup' && e.pointerType === 'mouse') f.zt = .5; else { f.zt = 0; f.an = false; } }
+        if (!finger.some(q => q.an)) zeiger = null; wecke();
+    };
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => bild.addEventListener(n, los));
+    // liegt die Maus lange still, kehrt der Bogen heim
+    setInterval(() => { if (zeiger && zeit - zuletzt > 3.5 && !finger.some(f => f.an && f.zt > 1)) { zeiger = null; finger.forEach(f => { f.zt = 0; f.an = false; }); } }, 400);
+    bild.addEventListener('keydown', e => {
+        const s = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+        if (s) { taste.an = true; taste.x = klemme(taste.x + s[0] * .14, -1, 1); taste.y = klemme(taste.y + s[1] * .14, -1, 1); e.preventDefault(); wecke(); }
+        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); geste(); }
+        else if (e.key === 'Escape') { taste.an = false; taste.x = taste.y = 0; }
+    });
+    bild.addEventListener('blur', () => { taste.an = false; taste.x = taste.y = 0; });
+    ['touchstart', 'touchmove', 'gesturestart'].forEach(n => bild.addEventListener(n, e => e.preventDefault(), { passive: false }));
+    document.addEventListener('visibilitychange', wecke);
+    addEventListener('resize', () => { if (STARR) { W = 0; standbild(); } else wecke(); });
+    bild.addEventListener('webglcontextlost', e => { e.preventDefault(); cancelAnimationFrame(laeuft); laeuft = 0; });
+    bild.addEventListener('webglcontextrestored', () => { glAufbau(); STARR ? standbild() : wecke(); });
+
+    function standbild() {
+        const x = lage.x; x.fill(0); finger.length = 0;
+        const druck = (a, b, r, t) => finger.push({ x: a, y: b, r, t });
+        if (MOMENT === 1) { x[0] = .15; x[2] = .021; x[4] = .5; x[5] = .4; }
+        if (MOMENT === 2) { x[0] = -.2; x[2] = -.0052; x[4] = 1.7; x[5] = -1.1; x[6] = .5; x[1] = .022; }
+        if (MOMENT === 3) { x[0] = .02; x[2] = .002; druck(.585, .47, 1.25, 2.6); x[2] = .0035; x[1] = .018; }
+        if (MOMENT === 4) { x[0] = .5; x[2] = .034; x[5] = 1.6; x[4] = -1; }
+        groesse(); male();
+    }
+
+    try {
+        glAufbau();
+        if (STARR) standbild();
+        else {
+            // Auftakt: der obere Bogen gleitet in seine Lage, die Wellen laufen aus dem Blatt
+            if (!wenigBewegung.matches) { lage.x[2] = .03; lage.x[0] = 1.3; lage.x[4] = 1.2; lage.x[5] = -.8; }
+            wecke();
+        }
+    } catch (f) { if (ARG.has('test')) document.querySelector('.fuss span').textContent = f.message; ersatzbild('#0f1730'); }
+})();
+</script>
+</body>
+</html>

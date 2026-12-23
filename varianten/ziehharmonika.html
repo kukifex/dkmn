@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f5a5e">
+<title>DKMN</title>
+<style>
+    /* DKMN, Ziehharmonika. Idee: Vier Buchstaben teilen sich immer den ganzen Schirm; wo der Zeiger ist, dehnt sich
+       der Buchstabe, die anderen werden zusammengedrückt.
+       Schrift: keine (Buchstaben als SVG-Pfade); Kleingedrucktes Segoe UI, Ersatz system-ui.
+       Schalter: ?zustand=2 = Zeiger steht still auf dem K (für Bilder). */
+    :root {
+        --petrol: #0f5a5e;
+        --lachs: #f0927b;
+        --zitrone: #f3ea9c;
+        --aubergine: #41203a;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--petrol); }
+    body { overflow: hidden; font: 13px/1.4 'Segoe UI', system-ui, sans-serif; }
+    .versteckt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #balg { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; touch-action: none; user-select: none; -webkit-user-select: none; }
+    #balg svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #balg button {
+        position: absolute; left: 0; top: 0; margin: 0; padding: 0; border: 0; background: none; cursor: default;
+        touch-action: none; -webkit-tap-highlight-color: transparent; outline: none;
+    }
+    #balg button:focus-visible { box-shadow: inset 0 0 0 4px var(--ring), inset 0 0 0 7px var(--grund); }
+    .entwurf { position: fixed; right: 16px; bottom: calc(7px + env(safe-area-inset-bottom)); margin: 0; color: var(--zitrone); pointer-events: none; }
+</style>
+</head>
+<body>
+<h1 class="versteckt" translate="no">DKMN</h1>
+<p class="versteckt">Vier farbige Felder mit den Buchstaben D, K, M und N. Das gewählte Feld wird groß, die anderen werden schmal. Mit Zeiger, Finger, Tabulator oder Pfeiltasten.</p>
+<main id="balg"></main>
+<p class="entwurf"></p>
+<script>
+(function () {
+    'use strict';
+    var F = { petrol: '#0f5a5e', lachs: '#f0927b', zitrone: '#f3ea9c', aubergine: '#41203a' };
+    // Jede Farbe ist einmal Grund und einmal Buchstabe. Pfade in einem Feld 100 x 100.
+    var TEILE = [
+        { b: 'D', grund: F.petrol, farbe: F.zitrone,
+          d: 'M0 0H45C83 0 100 19 100 50S83 100 45 100H0ZM32 23V77H44C61 77 68 68 68 50S61 23 44 23Z' },
+        { b: 'K', grund: F.lachs, farbe: F.aubergine,
+          d: 'M0 0H32V37L61 0H98L60 46L100 100H62L39 67L32 75V100H0Z' },
+        { b: 'M', grund: F.zitrone, farbe: F.petrol,
+          d: 'M0 100V0H31L50 45L69 0H100V100H72V46L56 82H44L28 46V100Z' },
+        { b: 'N', grund: F.aubergine, farbe: F.lachs,
+          d: 'M0 100V0H31L69 56V0H100V100H69L31 44V100Z' }
+    ];
+    var NS = 'http://www.w3.org/2000/svg';
+    var balg = document.getElementById('balg');
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    balg.appendChild(svg);
+    TEILE.forEach(function (t, i) {
+        t.rect = document.createElementNS(NS, 'rect');
+        t.rect.setAttribute('fill', t.grund);
+        t.pfad = document.createElementNS(NS, 'path');
+        t.pfad.setAttribute('d', t.d);
+        t.pfad.setAttribute('fill', t.farbe);
+        t.pfad.setAttribute('fill-rule', 'evenodd');
+        svg.appendChild(t.rect);
+        svg.appendChild(t.pfad);
+        t.knopf = document.createElement('button');
+        t.knopf.type = 'button';
+        t.knopf.setAttribute('aria-label', t.b);
+        t.knopf.style.setProperty('--ring', t.farbe);
+        t.knopf.style.setProperty('--grund', t.grund);
+        t.knopf.addEventListener('focus', function () {
+            if (t.knopf.matches(':focus-visible')) { halte((i + 0.5) / 4, 1e9); }
+        });
+        t.knopf.addEventListener('blur', function () { loslassen(400); });
+        // Vorleseprogramme lösen nur "click" aus
+        t.knopf.addEventListener('click', function (e) { if (e.detail === 0) { halte((i + 0.5) / 4, 1e9); } });
+        balg.appendChild(t.knopf);
+    });
+
+    var ruhig = matchMedia('(prefers-reduced-motion: reduce)');
+    var B = 0, H = 0, zeilen = false;
+    var ziel = null;            // Lage des Zeigers 0..1 entlang der Reihe, null = niemand da
+    var frei = 0;               // Zeitpunkt, ab dem wieder geatmet wird
+    var g = [0.25, 0.5, 0.75];  // die drei Grenzen
+    var v = [0, 0, 0];
+    var MIN = 0.075;
+
+    // Fischauge: der Punkt unter dem Zeiger bleibt, wo er ist; ringsum wird gedehnt, zum Rand hin gestaucht.
+    function fisch(x, f, k) {
+        if (k <= 0) { return x; }
+        var rand = x < f ? f : 1 - f;
+        if (rand < 1e-6) { return x; }
+        var t = Math.abs(x - f) / rand;
+        var r = (k + 1) * t / (k * t + 1);
+        return x < f ? f - r * rand : f + r * rand;
+    }
+    function zielGrenzen(jetzt) {
+        var f, k;
+        if (ziel !== null) {
+            // Zur Mitte des Feldes hin gezogen, damit der Buchstabe unter dem Zeiger auch am Feldrand klar gewinnt
+            var feld = Math.min(3, Math.floor(ziel * 4));
+            f = ziel * 0.72 + (feld + 0.5) / 4 * 0.28;
+            k = 5;
+        } else if (ruhig.matches) {
+            f = 0.36; k = 2.2;                      // stilles Plakat
+        } else {
+            var t = jetzt / 1000;
+            f = 0.5 + 0.4 * Math.sin(t * 0.31 - 0.9);   // wandert langsam
+            k = 1.5 + 0.9 * Math.sin(t * 1.05);         // atmet, etwa sechs Sekunden je Zug
+        }
+        var z = [fisch(0.25, f, k), fisch(0.5, f, k), fisch(0.75, f, k)];
+        return begrenze(z);
+    }
+    function begrenze(z) {
+        z[0] = Math.max(MIN, Math.min(1 - 3 * MIN, z[0]));
+        z[1] = Math.max(z[0] + MIN, Math.min(1 - 2 * MIN, z[1]));
+        z[2] = Math.max(z[1] + MIN, Math.min(1 - MIN, z[2]));
+        return z;
+    }
+    function male() {
+        var kanten = [0, g[0], g[1], g[2], 1];
+        var laenge = zeilen ? H : B;
+        var rand = Math.max(10, Math.min(B, H) * 0.026);
+        TEILE.forEach(function (t, i) {
+            var a = Math.round(kanten[i] * laenge * 2) / 2, e = Math.round(kanten[i + 1] * laenge * 2) / 2;
+            var x = zeilen ? 0 : a, y = zeilen ? a : 0, b = zeilen ? B : e - a, h = zeilen ? e - a : H;
+            t.rect.setAttribute('x', x); t.rect.setAttribute('y', y);
+            t.rect.setAttribute('width', b + 1); t.rect.setAttribute('height', h + 1);
+            // Rand wird mit dem Feld etwas schmaler, bleibt aber immer sichtbar; unten Platz für die Entwurfszeile
+            var rq = zeilen ? rand * 1.5 : Math.min(rand, b * 0.1), ro = zeilen ? Math.min(rand, h * 0.13) : 32;
+            var ru = zeilen ? (i === 3 ? 29 : ro) : 32;
+            t.pfad.setAttribute('transform', 'translate(' + (x + rq) + ' ' + (y + ro) + ') scale(' +
+                Math.max(0.01, (b - 2 * rq) / 100) + ' ' + Math.max(0.01, (h - ro - ru) / 100) + ')');
+            t.knopf.style.width = b + 'px'; t.knopf.style.height = h + 'px';
+            t.knopf.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+        });
+    }
+    function messen() {
+        B = balg.clientWidth; H = balg.clientHeight; zeilen = H > B;
+        MIN = zeilen ? 0.1 : 0.075;
+        svg.setAttribute('viewBox', '0 0 ' + B + ' ' + H);
+        male();
+        wecke();
+    }
+
+    var laeuft = 0, vorher = 0;
+    function bild(jetzt) {
+        laeuft = 0;
+        var dt = Math.min(0.033, (jetzt - vorher) / 1000 || 0.016);
+        vorher = jetzt;
+        if (ziel !== null && jetzt > frei) { ziel = null; }
+        var z = zielGrenzen(jetzt);
+        if (ruhig.matches) {
+            g = z; v = [0, 0, 0];
+            male();
+            if (ziel !== null && frei < 1e8 + jetzt) { laeuft = requestAnimationFrame(bild); }
+            return;
+        }
+        // Jede Grenze hängt an einer eigenen Feder; beim Atmen weich, unter dem Zeiger mit leichtem Nachschwingen
+        for (var i = 0; i < 3; i++) {
+            var steif = ziel === null ? 26 : 150 - 34 * Math.min(2, Math.abs((i + 1) / 4 - ziel) * 4);
+            var daempf = ziel === null ? 10 : 13;
+            v[i] += ((z[i] - g[i]) * steif - v[i] * daempf) * dt;
+            g[i] += v[i] * dt;
+        }
+        begrenze(g);
+        male();
+        laeuft = requestAnimationFrame(bild);
+    }
+    function wecke() {
+        if (!laeuft && !document.hidden) { vorher = performance.now(); laeuft = requestAnimationFrame(bild); }
+    }
+    function halte(p, dauer) { ziel = Math.max(0, Math.min(1, p)); frei = performance.now() + dauer; wecke(); }
+    function loslassen(nach) { if (ziel !== null) { frei = performance.now() + nach; wecke(); } }
+
+    function amZeiger(e) {
+        halte(zeilen ? e.clientY / H : e.clientX / B, e.pointerType === 'mouse' ? 6000 : 1e9);
+    }
+    balg.addEventListener('pointerdown', function (e) {
+        // Finger darf über alle vier Felder gleiten
+        if (e.target.hasPointerCapture && e.target.hasPointerCapture(e.pointerId)) { e.target.releasePointerCapture(e.pointerId); }
+        amZeiger(e);
+    });
+    balg.addEventListener('pointermove', amZeiger);
+    balg.addEventListener('pointerup', function (e) { loslassen(e.pointerType === 'mouse' ? 6000 : 2200); });
+    balg.addEventListener('pointercancel', function () { loslassen(600); });
+    document.documentElement.addEventListener('pointerleave', function () { loslassen(350); });
+    document.addEventListener('keydown', function (e) {
+        if (e.ctrlKey || e.metaKey || e.altKey) { return; }
+        var i = TEILE.findIndex(function (t) { return t.knopf === document.activeElement; });
+        var n = -1, k = e.key.toUpperCase();
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { n = (i + 1) % 4; }
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { n = i < 0 ? 3 : (i + 3) % 4; }
+        else if (e.key === 'Home') { n = 0; }
+        else if (e.key === 'End') { n = 3; }
+        else if (k.length === 1 && 'DKMN'.indexOf(k) >= 0) { n = 'DKMN'.indexOf(k); }
+        else if (e.key === 'Escape') { if (i >= 0) { TEILE[i].knopf.blur(); } loslassen(0); return; }
+        if (n >= 0) { e.preventDefault(); TEILE[n].knopf.focus(); halte((n + 0.5) / 4, 1e9); }
+    });
+    document.addEventListener('visibilitychange', wecke);
+    ruhig.addEventListener('change', wecke);
+    addEventListener('resize', messen);
+
+    var fest = /[?&]zustand=2/.test(location.search);
+    if (fest) { ziel = 0.39; frei = 1e12; }
+    g = zielGrenzen(performance.now());
+    messen();
+})();
+</script>
+</body>
+</html>

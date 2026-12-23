@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#ffffff">
+<title>DKMN</title>
+<style>
+    /* 26 Strichcode - Idee: DKMN als echter Code 128 (Zeichensatz B), so gross wie das Fenster; schiebt man die Striche
+       auseinander, fuellen die vier Buchstaben genau den Raum dazwischen. Hochkant liegt der Code quer (gleich gut lesbar).
+       Schrift: OCR A Extended (Windows mit Office), sonst Consolas / Menlo; die grossen Buchstaben sind gezeichnet. */
+    :root { --laser: #e23a1a; --ocr: 'OCR A Extended', 'OCR A', Consolas, Menlo, 'Roboto Mono', monospace; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #fff; color: #000; }
+    body { font: 400 1rem/1.4 var(--ocr); height: 100vh; height: 100dvh; min-height: 300px; display: flex; flex-direction: column;
+        overflow: hidden; -webkit-text-size-adjust: 100%; }
+    .nurleser { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #halle { flex: 1; min-height: 0; position: relative; cursor: pointer; touch-action: none; -webkit-tap-highlight-color: transparent; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    footer { display: grid; grid-template-columns: 1fr auto 1fr; gap: .2rem 2rem; align-items: center;
+        padding: .5rem 3rem calc(.8rem + env(safe-area-inset-bottom)); }
+    footer p { margin: 0; }
+    button { font: inherit; color: #000; background: #fff; border: 2px solid #000; border-radius: 0; min-height: 46px; padding: 0 1.2rem;
+        min-width: 17.5em; cursor: pointer; touch-action: manipulation; }
+    button:hover { background: #000; color: #fff; }
+    button:active { border-color: var(--laser); }
+    :focus-visible { outline: 3px solid var(--laser); outline-offset: 3px; }
+    .rechts { text-align: right; }
+    .mail { display: inline-flex; align-items: center; min-height: 44px; color: #000; text-underline-offset: .25em; }
+    .entwurf { font-size: .8rem; margin-left: 1.4rem; }
+    @media (max-aspect-ratio: 1/1) {
+        footer { grid-template-columns: 1fr auto; padding: .4rem 1.25rem calc(.7rem + env(safe-area-inset-bottom)); gap: .1rem 1rem; font-size: .9rem; }
+        footer > p:first-child { grid-column: 1 / -1; }
+        button { grid-row: 2; min-width: 0; width: 100%; max-width: 22rem; }
+        .rechts { grid-row: 2; display: flex; flex-direction: column; align-items: flex-end; }
+        .mail { min-height: 44px; }
+        .entwurf { margin: -.5rem 0 0; font-size: .75rem; }
+    }
+</style>
+</head>
+<body>
+<h1 class="nurleser" translate="no">DKMN</h1>
+<div id="halle"><canvas id="c" role="img" aria-label="Strichcode, der DKMN bedeutet"></canvas></div>
+<footer>
+    <p id="satz">Echter Code 128. Da steht DKMN.</p>
+    <button type="button" id="k">Auseinanderschieben</button>
+    <p class="rechts"><span class="entwurf"></span></p>
+</footer>
+<script>
+(function () {
+    'use strict';
+    // ---------- Code 128 B, gerechnet: Start B, Zeichen, Pruefzeichen (gewichtete Summe mod 103), Stopp ----------
+    // Breiten (Strich, Luecke, Strich ...) in Modulen, nur fuer die hier noetigen Werte
+    var BREITEN = { 104: '211214', 106: '2331112', 36: '112313', 43: '112331', 45: '113123', 46: '113321', 30: '212123' };
+    var TEXT = 'DKMN', werte = TEXT.split('').map(function (z) { return z.charCodeAt(0) - 32; });
+    var pruef = werte.reduce(function (s, w, i) { return s + w * (i + 1); }, 104) % 103;
+    var folge = [104].concat(werte, [pruef, 106]), namen = ['Start', 'D', 'K', 'M', 'N', String(pruef), 'Stopp'];
+    var striche = [], gruppen = [], m = 0;
+    folge.forEach(function (w, g) {
+        gruppen.push({ von: m, name: namen[g] });
+        BREITEN[w].split('').forEach(function (b, i) { b = +b; if (i % 2 === 0) { striche.push({ m: m, b: b, g: g }); } m += b; });
+        gruppen[g].bis = m;
+    });
+    var MODULE = m, RUHE = 10;   // 79 Module und je 10 Module Ruhezone
+
+    var halle = document.getElementById('halle'), c = document.getElementById('c'), x = c.getContext('2d'), knopf = document.getElementById('k');
+    var ruhig = matchMedia('(prefers-reduced-motion: reduce)'), schrift = getComputedStyle(document.body).fontFamily;
+    var W, H, dpr, hoch, p = 0, ziel = 0, laser = .62, laserZiel = null, laserFrei = 0, letzte = 0, lauf = 0;
+
+    function groesse() {
+        dpr = Math.min(3, window.devicePixelRatio || 1); W = halle.clientWidth; H = halle.clientHeight;
+        c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); hoch = innerHeight >= innerWidth; male();
+    }
+    function weich(t) { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); }
+
+    // Ein Buchstabe fuellt seinen Raum: gleiche Strichstaerke, Ecken gekappt wie bei OCR A
+    function buchstabe(z, l, o, b, h, s) {
+        var r = l + b, u = o + h, k = Math.min(b, h) * .3;
+        // l, o, b, h = Mittellinie; die Schraegen laufen ueber den Kasten hinaus und werden an ihm glatt abgeschnitten
+        function linie(x1, y1, x2, y2) { var d = Math.hypot(x2 - x1, y2 - y1), ex = (x2 - x1) / d * s, ey = (y2 - y1) / d * s; x.moveTo(x1 - ex, y1 - ey); x.lineTo(x2 + ex, y2 + ey); }
+        x.save(); x.beginPath(); x.rect(l - s / 2, o - s / 2, b + s, h + s); x.clip(); x.beginPath();
+        if (z === 'D') { x.moveTo(l, o); x.lineTo(r - k, o); x.lineTo(r, o + k); x.lineTo(r, u - k); x.lineTo(r - k, u); x.lineTo(l, u); x.closePath(); }
+        if (z === 'K') { linie(l, o, l, u); linie(r, o, l, o + h * .6); x.moveTo(l + b * .32, o + h * .408); x.lineTo(r + b * .1, u + h * .087); }
+        if (z === 'M') { linie(l, u, l, o); linie(r, u, r, o); x.moveTo(l - b * .1, o - h * .11); x.lineTo(l + b / 2, o + h * .55); x.lineTo(r + b * .1, o - h * .11); }
+        if (z === 'N') { linie(l, u, l, o); linie(r, u, r, o); linie(l, o, r, u); }
+        x.lineWidth = s; x.lineJoin = 'miter'; x.miterLimit = 4; x.lineCap = 'butt'; x.stroke(); x.restore();
+    }
+
+    function male() {
+        // Laengsachse = Leserichtung des Codes: quer im Querformat, senkrecht im Hochformat
+        var lang = hoch ? H : W, quer = hoch ? W : H;
+        var randEnde = hoch ? 74 : 38;                                   // Platz fuer die Beschriftung am Strichende
+        var modul = Math.floor(lang * dpr / (MODULE + 2 * RUHE)) / dpr;  // ganze Geraetepixel, sonst liest kein Scanner
+        var start = Math.round((lang - modul * MODULE) / 2 * dpr) / dpr;
+        var luft = hoch ? 18 : Math.max(28, lang * .03);
+        var moOffen = Math.max(2, Math.min(modul * .42, lang * .0036)), frei = (lang - 2 * luft - moOffen * MODULE) / 4;
+        x.setTransform(dpr, 0, 0, dpr, 0, 0); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.fillStyle = '#000'; x.strokeStyle = '#000';
+
+        function ort(mod, g) {   // Lage eines Moduls: zu -> offen, die aeusseren Gruppen gehen zuerst
+            var t = weich(p * 1.35 - .35 * (1 - Math.abs(g - 3) / 3));
+            var a = start + mod * modul, b = luft + mod * moOffen + Math.max(0, Math.min(4, g - 1)) * frei;
+            return a + (b - a) * t;
+        }
+        function balken(a, l) { if (p === 0) { a = Math.round(a * dpr) / dpr; l = Math.round(l * dpr) / dpr; }
+            if (hoch) { x.fillRect(0, a, quer - randEnde, l); } else { x.fillRect(a, 0, l, quer - randEnde); } }
+        striche.forEach(function (s) { var a = ort(s.m, s.g), e = ort(s.m + s.b, s.g); balken(a, e - a); });
+
+        for (var i = 1; i <= 4; i++) {
+            var a = ort(gruppen[i].bis, i), e = ort(gruppen[i + 1].von, i + 1), raum = e - a, eng = Math.min(1, raum / frei);
+            var st = Math.max(moOffen * 3, Math.min(hoch ? 15 : 26, frei * .1)), pad = Math.min(raum * .24, hoch ? 17 : frei * .15);
+            if (raum < st * 3) { continue; }
+            if (hoch) { buchstabe(TEXT[i - 1], 24 + st / 2, a + pad + st / 2, quer - randEnde - 48 - st, raum - 2 * pad - st, st); }
+            else { var kopf = quer * .2; buchstabe(TEXT[i - 1], a + pad + st / 2, kopf + st / 2, raum - 2 * pad - st, quer - randEnde - kopf - st, st); }
+        }
+
+        // Klarschrift am Strichende
+        x.font = '400 ' + (hoch ? 13 : 16) + 'px ' + schrift;
+        gruppen.forEach(function (g, n) {
+            var mitte = (ort(g.von, n) + ort(g.bis, n)) / 2;
+            if (hoch) { x.textAlign = 'left'; x.textBaseline = 'middle'; x.fillText(g.name, quer - randEnde + 12, mitte); }
+            else { x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.fillText(g.name, mitte, quer - randEnde + 25); }
+        });
+
+        // Laser: laeuft quer ueber alle Striche und folgt dem Zeiger
+        var y = laser * (quer - randEnde);
+        x.fillStyle = '#e23a1a';
+        if (hoch) { x.fillRect(Math.round(y) - 1.5, 0, 3, lang); } else { x.fillRect(0, Math.round(y) - 1.5, lang, 3); }
+    }
+
+    function schritt(zeit) {
+        var dt = Math.max(0, Math.min(50, zeit - letzte)) / 1000; letzte = zeit;
+        if (p !== ziel) { var d = dt / 1.25; p = ziel > p ? Math.min(ziel, p + d) : Math.max(ziel, p - d); }
+        if (laserZiel !== null) { laser += (laserZiel - laser) * Math.min(1, dt * 14); if (zeit - laserFrei > 3500) { laserZiel = null; phase = Math.asin(Math.max(-1, Math.min(1, (laser - .5) / .44))); } }
+        else { phase += dt * .28; laser += (.5 + .44 * Math.sin(phase) - laser) * Math.min(1, dt * 6); }
+        male(); lauf = requestAnimationFrame(schritt);
+    }
+    var phase = .28;
+    function an() { cancelAnimationFrame(lauf); if (!document.hidden && !ruhig.matches) { letzte = performance.now(); lauf = requestAnimationFrame(schritt); } else { p = ziel; male(); } }
+
+    function schalte() {
+        ziel = ziel ? 0 : 1; zeige();
+        if (ruhig.matches) { p = ziel; male(); }
+    }
+    function zeige() {
+        knopf.textContent = ziel ? 'Zusammenschieben' : 'Auseinanderschieben';
+        document.getElementById('satz').textContent = ziel ? 'Zum Scannen zusammenschieben.' : 'Echter Code 128. Da steht DKMN.';
+        c.setAttribute('aria-label', ziel ? 'Die Striche stehen auseinander, dazwischen die Buchstaben D, K, M und N' : 'Strichcode, der DKMN bedeutet');
+    }
+    knopf.addEventListener('click', schalte);
+    var unten = null;
+    function folge_(e) { var r = c.getBoundingClientRect(), q = hoch ? (e.clientX - r.left) / (r.width - 74) : (e.clientY - r.top) / (r.height - 38);
+        laserZiel = Math.max(.004, Math.min(.996, q)); laserFrei = performance.now(); if (ruhig.matches) { laser = laserZiel; male(); } }
+    halle.addEventListener('pointerdown', function (e) { unten = [e.clientX, e.clientY]; folge_(e); });
+    halle.addEventListener('pointermove', folge_);
+    halle.addEventListener('pointerup', function (e) { if (unten && Math.hypot(e.clientX - unten[0], e.clientY - unten[1]) < 10) { schalte(); } unten = null; });
+    halle.addEventListener('pointercancel', function () { unten = null; });
+
+    if (/[?&]zustand=2/.test(location.search)) { p = ziel = 1; zeige(); }
+    addEventListener('resize', groesse); document.addEventListener('visibilitychange', an); ruhig.addEventListener('change', an);
+    groesse(); an();
+})();
+</script>
+</body>
+</html>
